@@ -9,7 +9,7 @@ use updater::{UpdateStatus, CURRENT_VERSION, RELEASES_URL};
 use xcap::Monitor;
 
 fn main() -> eframe::Result<()> {
-    let initial = capture_primary_monitor();
+    let initial = capture_all_monitors();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -25,24 +25,58 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-fn capture_primary_monitor() -> Result<RgbaImage, String> {
+fn capture_all_monitors() -> Result<(RgbaImage, usize), String> {
     let monitors = Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
-    let monitor = monitors
+    if monitors.is_empty() {
+        return Err("No monitors found".to_string());
+    }
+
+    let mut captures = Vec::with_capacity(monitors.len());
+    for monitor in &monitors {
+        let x = monitor
+            .x()
+            .map_err(|e| format!("Failed to read monitor x: {e}"))?;
+        let y = monitor
+            .y()
+            .map_err(|e| format!("Failed to read monitor y: {e}"))?;
+        let frame = monitor
+            .capture_image()
+            .map_err(|e| format!("Capture failed: {e}"))?;
+        let img = RgbaImage::from_raw(frame.width(), frame.height(), frame.into_raw())
+            .ok_or_else(|| "Captured image buffer had unexpected size".to_string())?;
+        captures.push((x, y, img));
+    }
+
+    let count = captures.len();
+    if count == 1 {
+        let (_, _, img) = captures.pop().unwrap();
+        return Ok((img, 1));
+    }
+
+    let min_x = captures.iter().map(|(x, _, _)| *x).min().unwrap();
+    let min_y = captures.iter().map(|(_, y, _)| *y).min().unwrap();
+    let max_x = captures
         .iter()
-        .find(|m| m.is_primary().unwrap_or(false))
-        .or_else(|| monitors.first())
-        .ok_or_else(|| "No monitors found".to_string())?;
+        .map(|(x, _, img)| *x + img.width() as i32)
+        .max()
+        .unwrap();
+    let max_y = captures
+        .iter()
+        .map(|(_, y, img)| *y + img.height() as i32)
+        .max()
+        .unwrap();
 
-    let frame = monitor
-        .capture_image()
-        .map_err(|e| format!("Capture failed: {e}"))?;
+    let total_w = (max_x - min_x).max(1) as u32;
+    let total_h = (max_y - min_y).max(1) as u32;
+    let mut canvas = RgbaImage::from_pixel(total_w, total_h, image::Rgba([0, 0, 0, 255]));
 
-    let width = frame.width();
-    let height = frame.height();
-    let raw = frame.into_raw();
+    for (x, y, img) in &captures {
+        let dst_x = (*x - min_x) as i64;
+        let dst_y = (*y - min_y) as i64;
+        image::imageops::overlay(&mut canvas, img, dst_x, dst_y);
+    }
 
-    RgbaImage::from_raw(width, height, raw)
-        .ok_or_else(|| "Captured image buffer had unexpected size".to_string())
+    Ok((canvas, count))
 }
 
 struct ShotRustApp {
@@ -54,7 +88,7 @@ struct ShotRustApp {
 }
 
 impl ShotRustApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial: Result<RgbaImage, String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial: Result<(RgbaImage, usize), String>) -> Self {
         let mut app = Self {
             image: None,
             texture: None,
@@ -64,18 +98,19 @@ impl ShotRustApp {
         };
 
         match initial {
-            Ok(img) => app.set_image(&cc.egui_ctx, img),
+            Ok((img, count)) => app.set_image(&cc.egui_ctx, img, count),
             Err(err) => app.status = err,
         }
 
         app
     }
 
-    fn set_image(&mut self, ctx: &egui::Context, img: RgbaImage) {
+    fn set_image(&mut self, ctx: &egui::Context, img: RgbaImage, screen_count: usize) {
         let size = [img.width() as usize, img.height() as usize];
         let color_image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
         self.texture = Some(ctx.load_texture("screenshot", color_image, egui::TextureOptions::LINEAR));
-        self.status = format!("Captured {}x{}", img.width(), img.height());
+        let label = if screen_count == 1 { "screen" } else { "screens" };
+        self.status = format!("Captured {} {} ({}x{})", screen_count, label, img.width(), img.height());
         self.image = Some(img);
     }
 
@@ -146,8 +181,8 @@ impl eframe::App for ShotRustApp {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Recapture").clicked() {
-                    match capture_primary_monitor() {
-                        Ok(img) => self.set_image(ui.ctx(), img),
+                    match capture_all_monitors() {
+                        Ok((img, count)) => self.set_image(ui.ctx(), img, count),
                         Err(err) => self.status = err,
                     }
                 }
