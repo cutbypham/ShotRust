@@ -920,6 +920,7 @@ impl ShotRustApp {
         egui::Area::new(egui::Id::unique("floating_toolbar"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
             .show(ctx, |ui| {
+                ui.style_mut().visuals = egui::Visuals::dark();
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgba_unmultiplied(24, 24, 28, 235))
                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(70)))
@@ -1259,7 +1260,9 @@ impl eframe::App for ShotRustApp {
                 }
             });
 
-        self.show_floating_toolbar(&ctx);
+        if self.selection.is_some() && self.drag_start.is_none() {
+            self.show_floating_toolbar(&ctx);
+        }
 
         if self.settings_open {
             self.show_settings_window(&ctx);
