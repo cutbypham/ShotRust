@@ -68,14 +68,28 @@ struct CaptureResult {
     primary_scale: f32,
 }
 
+fn load_window_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/shotrust-256.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title(format!("ShotRust v{CURRENT_VERSION}"))
         .with_decorations(false)
         .with_always_on_top()
         .with_visible(false)
         .with_position([-32000.0, -32000.0])
         .with_inner_size([1.0, 1.0]);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
 
     let options = eframe::NativeOptions {
         viewport,
