@@ -15,6 +15,7 @@ PrivilegesRequired=lowest
 DefaultGroupName=ShotRust
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
+SetupIconFile=..\assets\shotrust.ico
 OutputDir=..\dist
 OutputBaseFilename=ShotRust-Setup-v{#AppVersion}
 Compression=lzma2/max
