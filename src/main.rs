@@ -1664,7 +1664,7 @@ impl eframe::App for ShotRustApp {
                 );
 
                 // Dim outside selection (Flameshot style)
-                let dim = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 145);
+                let dim = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 196);
                 if let Some(sel) = self.selection {
                     let s = egui::Rect::from_two_pos(to_screen(sel.min), to_screen(sel.max));
                     toolbar_sel_screen = Some(s);
@@ -1717,7 +1717,7 @@ impl eframe::App for ShotRustApp {
                         egui::Color32::WHITE,
                     );
                 } else {
-                    painter.rect_filled(img_rect, 0.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90));
+                    painter.rect_filled(img_rect, 0.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 141));
                 }
 
                 // Draw committed + active annotations
