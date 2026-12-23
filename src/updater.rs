@@ -1,6 +1,8 @@
+use eframe::egui;
 use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Duration;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_URL: &str = "https://github.com/cutbypham/ShotRust/releases";
@@ -10,7 +12,9 @@ const LATEST_API_URL: &str = "https://api.github.com/repos/cutbypham/ShotRust/re
 pub enum UpdateStatus {
     Idle,
     Checking,
-    UpToDate,
+    UpToDate {
+        latest: String,
+    },
     Available {
         version: String,
         url: String,
@@ -24,18 +28,25 @@ struct GitHubRelease {
     html_url: String,
 }
 
-pub fn check_in_background() -> Receiver<UpdateStatus> {
+pub fn check_in_background(ctx: egui::Context) -> Receiver<UpdateStatus> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let result = fetch_latest_release();
         let _ = tx.send(result);
+        ctx.request_repaint();
     });
     rx
 }
 
 fn fetch_latest_release() -> UpdateStatus {
     let user_agent = format!("ShotRust/{CURRENT_VERSION}");
-    let mut response = match ureq::get(LATEST_API_URL)
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent();
+
+    let mut response = match agent
+        .get(LATEST_API_URL)
         .header("User-Agent", &user_agent)
         .header("Accept", "application/vnd.github+json")
         .call()
@@ -49,14 +60,14 @@ fn fetch_latest_release() -> UpdateStatus {
         Err(e) => return UpdateStatus::Error(format!("Invalid release data: {e}")),
     };
 
-    let remote = release.tag_name.trim().trim_start_matches('v');
-    if is_newer(remote, CURRENT_VERSION) {
+    let remote = release.tag_name.trim().trim_start_matches('v').to_string();
+    if is_newer(&remote, CURRENT_VERSION) {
         UpdateStatus::Available {
-            version: remote.to_string(),
+            version: remote,
             url: release.html_url,
         }
     } else {
-        UpdateStatus::UpToDate
+        UpdateStatus::UpToDate { latest: remote }
     }
 }
 

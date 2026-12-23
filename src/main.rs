@@ -725,7 +725,7 @@ impl ShotRustApp {
                 TrayAction::CheckUpdates => {
                     self.hidden = false;
                     self.settings_open = true;
-                    self.trigger_update_check();
+                    self.trigger_update_check(ctx);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -753,12 +753,12 @@ impl ShotRustApp {
         }
     }
 
-    fn trigger_update_check(&mut self) {
+    fn trigger_update_check(&mut self, ctx: &egui::Context) {
         if matches!(self.update_status, UpdateStatus::Checking) {
             return;
         }
         self.update_status = UpdateStatus::Checking;
-        self.update_rx = Some(updater::check_in_background());
+        self.update_rx = Some(updater::check_in_background(ctx.clone()));
     }
 
     fn poll_update(&mut self) {
@@ -824,35 +824,59 @@ impl ShotRustApp {
 
                 ui.separator();
 
-                ui.horizontal(|ui| match &self.update_status {
+                let mut check_updates = false;
+                match &self.update_status {
                     UpdateStatus::Idle => {
-                        if ui.button("Check Updates").clicked() {
-                            self.trigger_update_check();
-                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Current: v{CURRENT_VERSION}"));
+                            if ui.button("Check Updates").clicked() {
+                                check_updates = true;
+                            }
+                        });
                     }
                     UpdateStatus::Checking => {
-                        ui.label("Checking...");
+                        ui.label(format!("Current: v{CURRENT_VERSION} · Checking GitHub Releases..."));
                         ui.ctx().request_repaint();
                     }
-                    UpdateStatus::UpToDate => {
-                        ui.label(format!("Up to date (v{CURRENT_VERSION})"));
-                        if ui.button("Recheck").clicked() {
-                            self.trigger_update_check();
-                        }
+                    UpdateStatus::UpToDate { latest } => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(52, 199, 89),
+                                format!("Up to date · Current: v{CURRENT_VERSION} · Latest: v{latest}"),
+                            );
+                            if ui.button("Recheck").clicked() {
+                                check_updates = true;
+                            }
+                        });
                     }
                     UpdateStatus::Available { version, url } => {
                         let url = url.clone();
-                        if ui.button(format!("Update available: v{version}")).clicked() {
-                            let _ = open::that(&url);
-                        }
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 204, 0),
+                                format!("Update available! Current: v{CURRENT_VERSION} → Latest: v{version}"),
+                            );
+                            if ui.button("Open Release").clicked() {
+                                let _ = open::that(&url);
+                            }
+                        });
                     }
                     UpdateStatus::Error(err) => {
+                        ui.label(format!("Current: v{CURRENT_VERSION}"));
                         ui.colored_label(egui::Color32::LIGHT_RED, err);
-                        if ui.button("Releases").clicked() {
-                            let _ = open::that(RELEASES_URL);
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Retry").clicked() {
+                                check_updates = true;
+                            }
+                            if ui.button("Releases").clicked() {
+                                let _ = open::that(RELEASES_URL);
+                            }
+                        });
                     }
-                });
+                }
+                if check_updates {
+                    self.trigger_update_check(ctx);
+                }
             });
 
         self.settings_open = open;
