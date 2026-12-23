@@ -7,11 +7,13 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
-use image::RgbaImage;
+use image::{Rgba, RgbaImage};
 use std::borrow::Cow;
+use std::fs;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use updater::{UpdateStatus, CURRENT_VERSION, RELEASES_URL};
 use xcap::Monitor;
 
@@ -26,13 +28,60 @@ const HOTKEY_PRESETS: &[&str] = &[
     "F12",
 ];
 
+const COLOR_SWATCHES: &[[u8; 4]] = &[
+    [255, 59, 48, 255],   // red
+    [255, 204, 0, 255],   // yellow
+    [52, 199, 89, 255],   // green
+    [0, 122, 255, 255],   // blue
+    [255, 255, 255, 255], // white
+    [0, 0, 0, 255],       // black
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Pen,
+}
+
+#[derive(Debug, Clone)]
+struct Stroke {
+    /// Points in normalized image-pixel coordinates `[0..img_w, 0..img_h]`.
+    points: Vec<egui::Pos2>,
+    color: [u8; 4],
+    width: f32,
+}
+
+struct CaptureResult {
+    image: RgbaImage,
+    screen_count: usize,
+    origin_x: i32,
+    origin_y: i32,
+    primary_scale: f32,
+}
+
 fn main() -> eframe::Result<()> {
     let initial = capture_all_monitors();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("ShotRust v{CURRENT_VERSION}"))
+        .with_decorations(false)
+        .with_always_on_top();
+
+    if let Ok(ref cap) = initial {
+        let scale = cap.primary_scale.max(0.5);
+        let x = cap.origin_x as f32 / scale;
+        let y = cap.origin_y as f32 / scale;
+        let w = cap.image.width() as f32 / scale;
+        let h = cap.image.height() as f32 / scale;
+        viewport = viewport
+            .with_position([x, y])
+            .with_inner_size([w, h]);
+    } else {
+        viewport = viewport.with_inner_size([1100.0, 700.0]);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("ShotRust v{CURRENT_VERSION}"))
-            .with_inner_size([1100.0, 700.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -41,6 +90,76 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(ShotRustApp::new(cc, initial)))),
     )
+}
+
+fn capture_all_monitors() -> Result<CaptureResult, String> {
+    let monitors = Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
+    if monitors.is_empty() {
+        return Err("No monitors found".to_string());
+    }
+
+    let mut primary_scale = 1.0_f32;
+    let mut captures = Vec::with_capacity(monitors.len());
+    for monitor in &monitors {
+        let x = monitor
+            .x()
+            .map_err(|e| format!("Failed to read monitor x: {e}"))?;
+        let y = monitor
+            .y()
+            .map_err(|e| format!("Failed to read monitor y: {e}"))?;
+        if monitor.is_primary().unwrap_or(false) {
+            primary_scale = monitor.scale_factor().unwrap_or(1.0).max(0.5);
+        }
+        let frame = monitor
+            .capture_image()
+            .map_err(|e| format!("Capture failed: {e}"))?;
+        let img = RgbaImage::from_raw(frame.width(), frame.height(), frame.into_raw())
+            .ok_or_else(|| "Captured image buffer had unexpected size".to_string())?;
+        captures.push((x, y, img));
+    }
+
+    let count = captures.len();
+    if count == 1 {
+        let (x, y, img) = captures.pop().unwrap();
+        return Ok(CaptureResult {
+            image: img,
+            screen_count: 1,
+            origin_x: x,
+            origin_y: y,
+            primary_scale,
+        });
+    }
+
+    let min_x = captures.iter().map(|(x, _, _)| *x).min().unwrap();
+    let min_y = captures.iter().map(|(_, y, _)| *y).min().unwrap();
+    let max_x = captures
+        .iter()
+        .map(|(x, _, img)| *x + img.width() as i32)
+        .max()
+        .unwrap();
+    let max_y = captures
+        .iter()
+        .map(|(_, y, img)| *y + img.height() as i32)
+        .max()
+        .unwrap();
+
+    let total_w = (max_x - min_x).max(1) as u32;
+    let total_h = (max_y - min_y).max(1) as u32;
+    let mut canvas = RgbaImage::from_pixel(total_w, total_h, Rgba([0, 0, 0, 255]));
+
+    for (x, y, img) in &captures {
+        let dst_x = (*x - min_x) as i64;
+        let dst_y = (*y - min_y) as i64;
+        image::imageops::overlay(&mut canvas, img, dst_x, dst_y);
+    }
+
+    Ok(CaptureResult {
+        image: canvas,
+        screen_count: count,
+        origin_x: min_x,
+        origin_y: min_y,
+        primary_scale,
+    })
 }
 
 fn parse_hotkey(spec: &str) -> Result<HotKey, String> {
@@ -69,7 +188,8 @@ fn parse_hotkey(spec: &str) -> Result<HotKey, String> {
         }
     }
 
-    let key_str = key_part.ok_or_else(|| "Missing main key (e.g. PrintScreen, F9, S)".to_string())?;
+    let key_str =
+        key_part.ok_or_else(|| "Missing main key (e.g. PrintScreen, F9, S)".to_string())?;
     let code = parse_key_code(&key_str)?;
     let modifiers = if mods.is_empty() { None } else { Some(mods) };
     Ok(HotKey::new(modifiers, code))
@@ -107,96 +227,169 @@ fn parse_key_code(token: &str) -> Result<Code, String> {
     Code::from_str(normalized).map_err(|_| format!("Unsupported key '{token}'"))
 }
 
-fn capture_all_monitors() -> Result<(RgbaImage, usize), String> {
-    let monitors = Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
-    if monitors.is_empty() {
-        return Err("No monitors found".to_string());
+fn unix_secs_to_filename() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    // Civil date conversion (UTC) — good enough for unique, sortable filenames.
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let hour = tod / 3_600;
+    let min = (tod % 3_600) / 60;
+    let sec = tod % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+
+    format!("shotrust-{y:04}{m:02}{d:02}-{hour:02}{min:02}{sec:02}.png")
+}
+
+fn draw_disc(img: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let r = radius.max(0.5);
+    let r_ceil = r.ceil() as i32;
+    let r_sq = r * r;
+    let alpha = color[3] as f32 / 255.0;
+
+    let x0 = (cx.floor() as i32 - r_ceil).max(0);
+    let x1 = (cx.ceil() as i32 + r_ceil).min(w - 1);
+    let y0 = (cy.floor() as i32 - r_ceil).max(0);
+    let y1 = (cy.ceil() as i32 + r_ceil).min(h - 1);
+
+    for py in y0..=y1 {
+        let dy = py as f32 - cy;
+        for px in x0..=x1 {
+            let dx = px as f32 - cx;
+            if dx * dx + dy * dy <= r_sq {
+                let dst = img.get_pixel_mut(px as u32, py as u32);
+                if alpha >= 0.999 {
+                    *dst = Rgba(color);
+                } else {
+                    let inv = 1.0 - alpha;
+                    dst[0] = (color[0] as f32 * alpha + dst[0] as f32 * inv) as u8;
+                    dst[1] = (color[1] as f32 * alpha + dst[1] as f32 * inv) as u8;
+                    dst[2] = (color[2] as f32 * alpha + dst[2] as f32 * inv) as u8;
+                    dst[3] = 255;
+                }
+            }
+        }
+    }
+}
+
+fn draw_segment(img: &mut RgbaImage, a: egui::Pos2, b: egui::Pos2, width: f32, color: [u8; 4]) {
+    let radius = (width * 0.5).max(0.75);
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let step = (radius * 0.4).max(0.75);
+    let steps = (dist / step).ceil().max(1.0) as usize;
+
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        draw_disc(img, a.x + dx * t, a.y + dy * t, radius, color);
+    }
+}
+
+fn render_annotated_crop(
+    base: &RgbaImage,
+    strokes: &[Stroke],
+    crop: Option<egui::Rect>,
+) -> RgbaImage {
+    let mut full = base.clone();
+    for stroke in strokes {
+        if stroke.points.len() == 1 {
+            let p = stroke.points[0];
+            draw_disc(&mut full, p.x, p.y, stroke.width * 0.5, stroke.color);
+        } else {
+            for pair in stroke.points.windows(2) {
+                draw_segment(&mut full, pair[0], pair[1], stroke.width, stroke.color);
+            }
+        }
     }
 
-    let mut captures = Vec::with_capacity(monitors.len());
-    for monitor in &monitors {
-        let x = monitor
-            .x()
-            .map_err(|e| format!("Failed to read monitor x: {e}"))?;
-        let y = monitor
-            .y()
-            .map_err(|e| format!("Failed to read monitor y: {e}"))?;
-        let frame = monitor
-            .capture_image()
-            .map_err(|e| format!("Capture failed: {e}"))?;
-        let img = RgbaImage::from_raw(frame.width(), frame.height(), frame.into_raw())
-            .ok_or_else(|| "Captured image buffer had unexpected size".to_string())?;
-        captures.push((x, y, img));
-    }
+    let Some(rect) = crop else {
+        return full;
+    };
 
-    let count = captures.len();
-    if count == 1 {
-        let (_, _, img) = captures.pop().unwrap();
-        return Ok((img, 1));
-    }
+    let x0 = rect.min.x.floor().max(0.0) as u32;
+    let y0 = rect.min.y.floor().max(0.0) as u32;
+    let x1 = rect.max.x.ceil().min(full.width() as f32) as u32;
+    let y1 = rect.max.y.ceil().min(full.height() as f32) as u32;
+    let cw = x1.saturating_sub(x0).max(1);
+    let ch = y1.saturating_sub(y0).max(1);
 
-    let min_x = captures.iter().map(|(x, _, _)| *x).min().unwrap();
-    let min_y = captures.iter().map(|(_, y, _)| *y).min().unwrap();
-    let max_x = captures
-        .iter()
-        .map(|(x, _, img)| *x + img.width() as i32)
-        .max()
-        .unwrap();
-    let max_y = captures
-        .iter()
-        .map(|(_, y, img)| *y + img.height() as i32)
-        .max()
-        .unwrap();
-
-    let total_w = (max_x - min_x).max(1) as u32;
-    let total_h = (max_y - min_y).max(1) as u32;
-    let mut canvas = RgbaImage::from_pixel(total_w, total_h, image::Rgba([0, 0, 0, 255]));
-
-    for (x, y, img) in &captures {
-        let dst_x = (*x - min_x) as i64;
-        let dst_y = (*y - min_y) as i64;
-        image::imageops::overlay(&mut canvas, img, dst_x, dst_y);
-    }
-
-    Ok((canvas, count))
+    image::imageops::crop_imm(&full, x0, y0, cw, ch).to_image()
 }
 
 struct ShotRustApp {
     image: Option<RgbaImage>,
     texture: Option<egui::TextureHandle>,
     status: String,
-    update_status: UpdateStatus,
-    update_rx: Option<Receiver<UpdateStatus>>,
+
+    // Selection in image-pixel coordinates
+    selection: Option<egui::Rect>,
+    drag_start: Option<egui::Pos2>,
+
+    // Pen annotations in image-pixel coordinates
+    tool: Tool,
+    strokes: Vec<Stroke>,
+    active_stroke: Option<Stroke>,
+
+    // Config & windows
     cfg: config::AppConfig,
-    hotkey_manager: Option<GlobalHotKeyManager>,
-    registered_hotkey: Option<HotKey>,
-    hotkey_window_open: bool,
+    settings_open: bool,
     hotkey_input: String,
     hotkey_error: Option<String>,
+    save_dir_input: String,
+
+    // Global hotkey
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    registered_hotkey: Option<HotKey>,
+
+    // Updates
+    update_status: UpdateStatus,
+    update_rx: Option<Receiver<UpdateStatus>>,
 }
 
 impl ShotRustApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial: Result<(RgbaImage, usize), String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial: Result<CaptureResult, String>) -> Self {
         let cfg = config::load();
         let hotkey_input = cfg.hotkey.clone();
+        let save_dir_input = cfg.save_dir.clone();
         let hotkey_manager = GlobalHotKeyManager::new().ok();
 
         let mut app = Self {
             image: None,
             texture: None,
             status: String::new(),
-            update_status: UpdateStatus::Idle,
-            update_rx: None,
+            selection: None,
+            drag_start: None,
+            tool: Tool::Select,
+            strokes: Vec::new(),
+            active_stroke: None,
             cfg,
-            hotkey_manager,
-            registered_hotkey: None,
-            hotkey_window_open: false,
+            settings_open: false,
             hotkey_input,
             hotkey_error: None,
+            save_dir_input,
+            hotkey_manager,
+            registered_hotkey: None,
+            update_status: UpdateStatus::Idle,
+            update_rx: None,
         };
 
         match initial {
-            Ok((img, count)) => app.set_image(&cc.egui_ctx, img, count),
+            Ok(cap) => app.set_capture(&cc.egui_ctx, cap),
             Err(err) => app.status = err,
         }
 
@@ -207,6 +400,95 @@ impl ShotRustApp {
         }
 
         app
+    }
+
+    fn set_capture(&mut self, ctx: &egui::Context, cap: CaptureResult) {
+        let img = cap.image;
+        let size = [img.width() as usize, img.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+        self.texture = Some(ctx.load_texture("screenshot", color_image, egui::TextureOptions::LINEAR));
+        let label = if cap.screen_count == 1 {
+            "screen"
+        } else {
+            "screens"
+        };
+        self.status = format!(
+            "Drag to select · Ctrl+A all · P pen · Ctrl+C copy+save ({} {} {}x{})",
+            cap.screen_count,
+            label,
+            img.width(),
+            img.height()
+        );
+        self.image = Some(img);
+        self.selection = None;
+        self.drag_start = None;
+        self.strokes.clear();
+        self.active_stroke = None;
+        self.tool = Tool::Select;
+
+        let scale = cap.primary_scale.max(0.5);
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            cap.origin_x as f32 / scale,
+            cap.origin_y as f32 / scale,
+        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            size[0] as f32 / scale,
+            size[1] as f32 / scale,
+        )));
+    }
+
+    fn select_all(&mut self) {
+        if let Some(img) = &self.image {
+            self.selection = Some(egui::Rect::from_min_max(
+                egui::pos2(0.0, 0.0),
+                egui::pos2(img.width() as f32, img.height() as f32),
+            ));
+            self.status = format!("Selected all ({}x{})", img.width(), img.height());
+        }
+    }
+
+    fn copy_and_save(&mut self) {
+        let Some(base) = &self.image else {
+            self.status = "No image to copy".to_string();
+            return;
+        };
+
+        let result = render_annotated_crop(base, &self.strokes, self.selection);
+
+        // 1. Copy to clipboard
+        let copy_msg = match Clipboard::new() {
+            Ok(mut clipboard) => {
+                let data = ImageData {
+                    width: result.width() as usize,
+                    height: result.height() as usize,
+                    bytes: Cow::Borrowed(result.as_raw()),
+                };
+                match clipboard.set_image(data) {
+                    Ok(()) => "Copied".to_string(),
+                    Err(e) => format!("Copy err: {e}"),
+                }
+            }
+            Err(e) => format!("Clipboard err: {e}"),
+        };
+
+        // 2. Auto-save to configured folder (default: Downloads), no prompt!
+        let dir = if self.cfg.save_dir.trim().is_empty() {
+            config::default_downloads_dir()
+        } else {
+            PathBuf::from(self.cfg.save_dir.trim())
+        };
+        let save_msg = match fs::create_dir_all(&dir) {
+            Ok(()) => {
+                let path = dir.join(unix_secs_to_filename());
+                match result.save(&path) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => format!("Save err: {e}"),
+                }
+            }
+            Err(e) => format!("Dir err: {e}"),
+        };
+
+        self.status = format!("{copy_msg} · {save_msg}");
     }
 
     fn apply_hotkey(&mut self, spec: &str, persist: bool) -> Result<(), String> {
@@ -220,10 +502,9 @@ impl ShotRustApp {
         }
 
         if let Err(e) = manager.register(new_hotkey) {
-            let msg = format!(
-                "Could not register '{spec}': {e} (turn off Snipping Tool's PrintScreen shortcut or pick another key)"
-            );
-            return Err(msg);
+            return Err(format!(
+                "Could not register '{spec}': {e} (disable Snipping Tool PrintScreen or pick another key)"
+            ));
         }
 
         self.registered_hotkey = Some(new_hotkey);
@@ -232,10 +513,9 @@ impl ShotRustApp {
         self.hotkey_error = None;
 
         if persist {
-            if let Err(e) = config::save(&self.cfg) {
-                self.status = format!("Hotkey active (save failed: {e})");
-            } else {
-                self.status = format!("Hotkey set to {}", self.cfg.hotkey);
+            match config::save(&self.cfg) {
+                Ok(()) => self.status = format!("Hotkey set to {}", self.cfg.hotkey),
+                Err(e) => self.status = format!("Hotkey active (save failed: {e})"),
             }
         }
         Ok(())
@@ -255,65 +535,14 @@ impl ShotRustApp {
 
         if triggered {
             match capture_all_monitors() {
-                Ok((img, count)) => {
-                    self.set_image(ctx, img, count);
+                Ok(cap) => {
+                    self.set_capture(ctx, cap);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 Err(err) => self.status = err,
             }
-        }
-    }
-
-    fn set_image(&mut self, ctx: &egui::Context, img: RgbaImage, screen_count: usize) {
-        let size = [img.width() as usize, img.height() as usize];
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-        self.texture = Some(ctx.load_texture("screenshot", color_image, egui::TextureOptions::LINEAR));
-        let label = if screen_count == 1 { "screen" } else { "screens" };
-        self.status = format!("Captured {} {} ({}x{})", screen_count, label, img.width(), img.height());
-        self.image = Some(img);
-    }
-
-    fn copy_to_clipboard(&mut self) {
-        let Some(img) = &self.image else {
-            self.status = "No image to copy".to_string();
-            return;
-        };
-
-        match Clipboard::new() {
-            Ok(mut clipboard) => {
-                let data = ImageData {
-                    width: img.width() as usize,
-                    height: img.height() as usize,
-                    bytes: Cow::Borrowed(img.as_raw()),
-                };
-                match clipboard.set_image(data) {
-                    Ok(()) => self.status = "Copied to clipboard".to_string(),
-                    Err(e) => self.status = format!("Copy failed: {e}"),
-                }
-            }
-            Err(e) => self.status = format!("Clipboard unavailable: {e}"),
-        }
-    }
-
-    fn save_png(&mut self) {
-        let Some(img) = &self.image else {
-            self.status = "No image to save".to_string();
-            return;
-        };
-
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG image", &["png"])
-            .set_file_name("shotrust.png")
-            .save_file()
-        else {
-            return;
-        };
-
-        match img.save(&path) {
-            Ok(()) => self.status = format!("Saved {}", path.display()),
-            Err(e) => self.status = format!("Save failed: {e}"),
         }
     }
 
@@ -334,89 +563,61 @@ impl ShotRustApp {
         }
     }
 
-    fn show_hotkey_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.hotkey_window_open;
-        let mut apply_target: Option<String> = None;
+    fn show_settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        let mut apply_hotkey: Option<String> = None;
+        let mut save_cfg = false;
 
-        egui::Window::new("Capture Hotkey")
+        egui::Window::new(format!("ShotRust v{CURRENT_VERSION} Settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label("Global shortcut to capture all screens:");
+                ui.label("Auto-save folder (used on Ctrl+C / Copy):");
                 ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.hotkey_input);
-                    if ui.button("Apply").clicked() {
-                        apply_target = Some(self.hotkey_input.clone());
-                    }
-                });
-
-                ui.add_space(6.0);
-                ui.label("Presets:");
-                ui.horizontal_wrapped(|ui| {
-                    for preset in HOTKEY_PRESETS {
-                        if ui.button(*preset).clicked() {
-                            apply_target = Some((*preset).to_string());
+                    ui.text_edit_singleline(&mut self.save_dir_input);
+                    if ui.button("Browse").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            self.save_dir_input = folder.to_string_lossy().to_string();
+                            self.cfg.save_dir = self.save_dir_input.clone();
+                            save_cfg = true;
                         }
                     }
-                });
-
-                ui.add_space(6.0);
-                ui.small("Examples: PrintScreen, Ctrl+Shift+S, Alt+X, F9");
-
-                if let Some(err) = &self.hotkey_error {
-                    ui.add_space(4.0);
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                }
-            });
-
-        self.hotkey_window_open = open;
-
-        if let Some(target) = apply_target {
-            if let Err(err) = self.apply_hotkey(&target, true) {
-                self.hotkey_error = Some(err);
-            } else {
-                self.hotkey_window_open = false;
-            }
-        }
-    }
-}
-
-impl eframe::App for ShotRustApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.poll_hotkey(&ctx);
-        self.poll_update();
-        ctx.request_repaint_after(Duration::from_millis(100));
-
-        if self.hotkey_window_open {
-            self.show_hotkey_window(&ctx);
-        }
-
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Recapture").clicked() {
-                    match capture_all_monitors() {
-                        Ok((img, count)) => self.set_image(ui.ctx(), img, count),
-                        Err(err) => self.status = err,
+                    if ui.button("Save").clicked() {
+                        self.cfg.save_dir = self.save_dir_input.trim().to_string();
+                        save_cfg = true;
                     }
-                }
-                if ui.button("Copy").clicked() {
-                    self.copy_to_clipboard();
-                }
-                if ui.button("Save PNG").clicked() {
-                    self.save_png();
-                }
-                if ui
-                    .button(format!("Hotkey: {}", self.cfg.hotkey))
-                    .clicked()
-                {
-                    self.hotkey_window_open = !self.hotkey_window_open;
+                });
+                if ui.small_button("Reset to Downloads").clicked() {
+                    let dl = config::default_downloads_dir().to_string_lossy().to_string();
+                    self.save_dir_input = dl.clone();
+                    self.cfg.save_dir = dl;
+                    save_cfg = true;
                 }
 
                 ui.separator();
 
-                match &self.update_status {
+                ui.label("Global capture hotkey:");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.hotkey_input);
+                    if ui.button("Apply").clicked() {
+                        apply_hotkey = Some(self.hotkey_input.clone());
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for preset in HOTKEY_PRESETS {
+                        if ui.button(*preset).clicked() {
+                            apply_hotkey = Some((*preset).to_string());
+                        }
+                    }
+                });
+                if let Some(err) = &self.hotkey_error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+
+                ui.separator();
+
+                ui.horizontal(|ui| match &self.update_status {
                     UpdateStatus::Idle => {
                         if ui.button("Check Updates").clicked() {
                             self.trigger_update_check();
@@ -443,32 +644,363 @@ impl eframe::App for ShotRustApp {
                         if ui.button("Releases").clicked() {
                             let _ = open::that(RELEASES_URL);
                         }
-                        if ui.button("Retry").clicked() {
-                            self.trigger_update_check();
+                    }
+                });
+            });
+
+        self.settings_open = open;
+
+        if save_cfg {
+            match config::save(&self.cfg) {
+                Ok(()) => self.status = format!("Save folder set to {}", self.cfg.save_dir),
+                Err(e) => self.status = format!("Config save failed: {e}"),
+            }
+        }
+        if let Some(target) = apply_hotkey {
+            if let Err(err) = self.apply_hotkey(&target, true) {
+                self.hotkey_error = Some(err);
+            }
+        }
+    }
+
+    fn show_floating_toolbar(&mut self, ctx: &egui::Context) {
+        egui::Area::new(egui::Id::unique("floating_toolbar"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(24, 24, 28, 235))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(70)))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(self.tool == Tool::Select, "Select (V)")
+                                .clicked()
+                            {
+                                self.tool = Tool::Select;
+                            }
+                            if ui
+                                .selectable_label(self.tool == Tool::Pen, "Pen (P)")
+                                .clicked()
+                            {
+                                self.tool = Tool::Pen;
+                            }
+
+                            ui.separator();
+
+                            // Color swatches
+                            for &sw in COLOR_SWATCHES {
+                                let c = egui::Color32::from_rgba_unmultiplied(
+                                    sw[0], sw[1], sw[2], sw[3],
+                                );
+                                let selected = self.cfg.pen_color == sw;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(18.0, 18.0),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().rect_filled(rect, 4.0, c);
+                                if selected {
+                                    ui.painter().rect_stroke(
+                                        rect.expand(1.5),
+                                        5.0,
+                                        egui::Stroke::new(2.0, egui::Color32::WHITE),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                if resp.clicked() {
+                                    self.cfg.pen_color = sw;
+                                    self.tool = Tool::Pen;
+                                    let _ = config::save(&self.cfg);
+                                }
+                            }
+
+                            // Full color picker
+                            let mut color = egui::Color32::from_rgba_unmultiplied(
+                                self.cfg.pen_color[0],
+                                self.cfg.pen_color[1],
+                                self.cfg.pen_color[2],
+                                self.cfg.pen_color[3],
+                            );
+                            if ui.color_edit_button_srgba(&mut color).changed() {
+                                self.cfg.pen_color = color.to_srgba_unmultiplied();
+                                self.tool = Tool::Pen;
+                                let _ = config::save(&self.cfg);
+                            }
+
+                            // Pen width
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.cfg.pen_width, 1.0..=24.0)
+                                        .show_value(false)
+                                        .step_by(0.5),
+                                )
+                                .changed()
+                            {
+                                let _ = config::save(&self.cfg);
+                            }
+
+                            ui.separator();
+
+                            if ui.button("Undo").clicked() {
+                                self.strokes.pop();
+                            }
+                            if ui.button("All (Ctrl+A)").clicked() {
+                                self.select_all();
+                            }
+                            if ui.button("Copy+Save (Ctrl+C)").clicked() {
+                                self.copy_and_save();
+                            }
+                            if ui.button("Recapture").clicked() {
+                                match capture_all_monitors() {
+                                    Ok(cap) => self.set_capture(ctx, cap),
+                                    Err(err) => self.status = err,
+                                }
+                            }
+                            if ui.button("Settings").clicked() {
+                                self.settings_open = !self.settings_open;
+                            }
+                            if ui.button("Close (Esc)").clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        });
+                        if !self.status.is_empty() {
+                            ui.small(
+                                egui::RichText::new(&self.status)
+                                    .color(egui::Color32::from_gray(200)),
+                            );
+                        }
+                    });
+            });
+    }
+}
+
+impl eframe::App for ShotRustApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_hotkey(&ctx);
+        self.poll_update();
+        ctx.request_repaint_after(Duration::from_millis(100));
+
+        // Keyboard shortcuts (ignore when typing inside Settings)
+        if !ctx.egui_wants_keyboard_input() {
+            let (ctrl_a, ctrl_c, ctrl_z, key_p, key_v, key_esc) = ctx.input(|i| {
+                (
+                    i.modifiers.ctrl && i.key_pressed(egui::Key::A),
+                    i.modifiers.ctrl && i.key_pressed(egui::Key::C),
+                    i.modifiers.ctrl && i.key_pressed(egui::Key::Z),
+                    i.key_pressed(egui::Key::P),
+                    i.key_pressed(egui::Key::V),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+
+            if ctrl_a {
+                self.select_all();
+            }
+            if ctrl_c {
+                self.copy_and_save();
+            }
+            if ctrl_z {
+                self.strokes.pop();
+            }
+            if key_p {
+                self.tool = Tool::Pen;
+            }
+            if key_v {
+                self.tool = Tool::Select;
+            }
+            if key_esc {
+                if self.settings_open {
+                    self.settings_open = false;
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
+        // Fullscreen canvas (no margins)
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+            .show(ui, |ui| {
+                let Some(tex) = &self.texture else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("No screenshot loaded.");
+                    });
+                    return;
+                };
+
+                let canvas_rect = ui.max_rect();
+                let img_size = tex.resolution_vec2();
+                let scale = (canvas_rect.width() / img_size.x)
+                    .min(canvas_rect.height() / img_size.y);
+                let draw_size = img_size * scale;
+                let img_rect = egui::Rect::from_center_size(canvas_rect.center(), draw_size);
+
+                let to_img = |p: egui::Pos2| -> egui::Pos2 {
+                    egui::pos2(
+                        ((p.x - img_rect.min.x) / scale).clamp(0.0, img_size.x),
+                        ((p.y - img_rect.min.y) / scale).clamp(0.0, img_size.y),
+                    )
+                };
+                let to_screen = |p: egui::Pos2| -> egui::Pos2 {
+                    egui::pos2(img_rect.min.x + p.x * scale, img_rect.min.y + p.y * scale)
+                };
+
+                let response = ui.allocate_rect(canvas_rect, egui::Sense::drag());
+
+                // Pointer interactions (disabled when settings window is open)
+                if !self.settings_open {
+                    match self.tool {
+                        Tool::Select => {
+                            if response.drag_started() {
+                                if let Some(pos) = response.interact_pointer_pos() {
+                                    let p = to_img(pos);
+                                    self.drag_start = Some(p);
+                                    self.selection = Some(egui::Rect::from_min_max(p, p));
+                                }
+                            } else if response.dragged() {
+                                if let (Some(start), Some(pos)) =
+                                    (self.drag_start, response.interact_pointer_pos())
+                                {
+                                    let cur = to_img(pos);
+                                    self.selection = Some(egui::Rect::from_two_pos(start, cur));
+                                }
+                            } else if response.drag_stopped() {
+                                self.drag_start = None;
+                                if let Some(sel) = self.selection {
+                                    if sel.width() < 2.0 || sel.height() < 2.0 {
+                                        self.selection = None;
+                                    } else {
+                                        self.status = format!(
+                                            "Selected {}x{} · Ctrl+C copy+save · P pen",
+                                            sel.width().round() as u32,
+                                            sel.height().round() as u32
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Tool::Pen => {
+                            if response.drag_started() {
+                                if let Some(pos) = response.interact_pointer_pos() {
+                                    self.active_stroke = Some(Stroke {
+                                        points: vec![to_img(pos)],
+                                        color: self.cfg.pen_color,
+                                        width: self.cfg.pen_width / scale.max(0.1),
+                                    });
+                                }
+                            } else if response.dragged() {
+                                if let (Some(stroke), Some(pos)) =
+                                    (&mut self.active_stroke, response.interact_pointer_pos())
+                                {
+                                    stroke.points.push(to_img(pos));
+                                }
+                            } else if response.drag_stopped() {
+                                if let Some(stroke) = self.active_stroke.take() {
+                                    if !stroke.points.is_empty() {
+                                        self.strokes.push(stroke);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                ui.separator();
-                ui.label(&self.status);
+                let painter = ui.painter_at(canvas_rect);
+
+                // Draw base screenshot
+                painter.image(
+                    tex.id(),
+                    img_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+
+                // Dim outside selection (Flameshot style)
+                let dim = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 145);
+                if let Some(sel) = self.selection {
+                    let s = egui::Rect::from_two_pos(to_screen(sel.min), to_screen(sel.max));
+                    // Top
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(img_rect.min, egui::pos2(img_rect.max.x, s.min.y)),
+                        0.0,
+                        dim,
+                    );
+                    // Bottom
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(img_rect.min.x, s.max.y), img_rect.max),
+                        0.0,
+                        dim,
+                    );
+                    // Left
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(img_rect.min.x, s.min.y), egui::pos2(s.min.x, s.max.y)),
+                        0.0,
+                        dim,
+                    );
+                    // Right
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(s.max.x, s.min.y), egui::pos2(img_rect.max.x, s.max.y)),
+                        0.0,
+                        dim,
+                    );
+
+                    // Selection border
+                    painter.rect_stroke(
+                        s,
+                        0.0,
+                        egui::Stroke::new(2.0, egui::Color32::from_rgb(138, 92, 246)),
+                        egui::StrokeKind::Outside,
+                    );
+
+                    // Size badge
+                    let dim_text = format!(
+                        "{} × {}",
+                        sel.width().round() as u32,
+                        sel.height().round() as u32
+                    );
+                    let badge_pos = egui::pos2(s.min.x, (s.min.y - 22.0).max(img_rect.min.y + 4.0));
+                    painter.text(
+                        badge_pos,
+                        egui::Align2::LEFT_TOP,
+                        dim_text,
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    painter.rect_filled(img_rect, 0.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90));
+                }
+
+                // Draw committed + active pen strokes
+                let draw_stroke = |stroke: &Stroke| {
+                    let color = egui::Color32::from_rgba_unmultiplied(
+                        stroke.color[0],
+                        stroke.color[1],
+                        stroke.color[2],
+                        stroke.color[3],
+                    );
+                    let sw = (stroke.width * scale).max(1.0);
+                    if stroke.points.len() == 1 {
+                        painter.circle_filled(to_screen(stroke.points[0]), sw * 0.5, color);
+                    } else {
+                        let pts: Vec<egui::Pos2> =
+                            stroke.points.iter().map(|p| to_screen(*p)).collect();
+                        painter.add(egui::Shape::line(pts, egui::Stroke::new(sw, color)));
+                    }
+                };
+                for stroke in &self.strokes {
+                    draw_stroke(stroke);
+                }
+                if let Some(stroke) = &self.active_stroke {
+                    draw_stroke(stroke);
+                }
             });
-        });
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(tex) = &self.texture {
-                let avail = ui.available_size();
-                let img_size = tex.resolution_vec2();
-                let scale = (avail.x / img_size.x).min(avail.y / img_size.y).min(1.0);
-                let display_size = img_size * scale;
+        self.show_floating_toolbar(&ctx);
 
-                ui.centered_and_justified(|ui| {
-                    ui.image((tex.id(), display_size));
-                });
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("No screenshot loaded.");
-                });
-            }
-        });
+        if self.settings_open {
+            self.show_settings_window(&ctx);
+        }
     }
 }

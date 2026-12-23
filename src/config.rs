@@ -5,16 +5,37 @@ use std::path::PathBuf;
 pub const DEFAULT_HOTKEY: &str = "PrintScreen";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub hotkey: String,
+    pub save_dir: String,
+    pub pen_color: [u8; 4],
+    pub pen_width: f32,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
+            save_dir: default_downloads_dir()
+                .to_string_lossy()
+                .to_string(),
+            pen_color: [255, 59, 48, 255], // red
+            pen_width: 3.5,
         }
     }
+}
+
+pub fn default_downloads_dir() -> PathBuf {
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        let dl = base.join("Downloads");
+        if dl.exists() {
+            return dl;
+        }
+        return base;
+    }
+    PathBuf::from(".")
 }
 
 fn config_path() -> Option<PathBuf> {
