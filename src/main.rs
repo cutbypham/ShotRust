@@ -441,7 +441,7 @@ impl ShotRustApp {
             "screens"
         };
         self.status = format!(
-            "Drag to select · Ctrl+A all · P pen · Ctrl+C copy+save ({} {} {}x{})",
+            "Drag to select · Ctrl+A all · A pen · Ctrl+C copy+save ({} {} {}x{})",
             cap.screen_count,
             label,
             img.width(),
@@ -723,7 +723,7 @@ impl ShotRustApp {
                                 self.tool = Tool::Select;
                             }
                             if ui
-                                .selectable_label(self.tool == Tool::Pen, "Pen (P)")
+                                .selectable_label(self.tool == Tool::Pen, "Pen (A)")
                                 .clicked()
                             {
                                 self.tool = Tool::Pen;
@@ -832,14 +832,14 @@ impl eframe::App for ShotRustApp {
 
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
-            let (ctrl_a, ctrl_c, ctrl_z, key_p, key_v, key_esc) = ctx.input(|i| {
+            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_v, key_esc) = ctx.input(|i| {
                 let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let cmd = i.modifiers.ctrl || i.modifiers.command;
                 (
                     cmd && i.key_pressed(egui::Key::A),
                     copy_event || (cmd && i.key_pressed(egui::Key::C)),
                     cmd && i.key_pressed(egui::Key::Z),
-                    i.key_pressed(egui::Key::P),
+                    !cmd && i.key_pressed(egui::Key::A),
                     i.key_pressed(egui::Key::V),
                     i.key_pressed(egui::Key::Escape),
                 )
@@ -854,7 +854,7 @@ impl eframe::App for ShotRustApp {
             if ctrl_z {
                 self.strokes.pop();
             }
-            if key_p {
+            if key_a {
                 self.tool = Tool::Pen;
             }
             if key_v {
@@ -923,7 +923,7 @@ impl eframe::App for ShotRustApp {
                                         self.selection = None;
                                     } else {
                                         self.status = format!(
-                                            "Selected {}x{} · Ctrl+C copy+save · P pen",
+                                            "Selected {}x{} · Ctrl+C copy+save · A pen",
                                             sel.width().round() as u32,
                                             sel.height().round() as u32
                                         );
