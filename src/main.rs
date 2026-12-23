@@ -801,10 +801,12 @@ impl eframe::App for ShotRustApp {
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
             let (ctrl_a, ctrl_c, ctrl_z, key_p, key_v, key_esc) = ctx.input(|i| {
+                let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                let cmd = i.modifiers.ctrl || i.modifiers.command;
                 (
-                    i.modifiers.ctrl && i.key_pressed(egui::Key::A),
-                    i.modifiers.ctrl && i.key_pressed(egui::Key::C),
-                    i.modifiers.ctrl && i.key_pressed(egui::Key::Z),
+                    cmd && i.key_pressed(egui::Key::A),
+                    copy_event || (cmd && i.key_pressed(egui::Key::C)),
+                    cmd && i.key_pressed(egui::Key::Z),
                     i.key_pressed(egui::Key::P),
                     i.key_pressed(egui::Key::V),
                     i.key_pressed(egui::Key::Escape),
