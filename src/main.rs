@@ -412,7 +412,8 @@ fn make_tray_icon() -> Option<Icon> {
 struct PinnedShot {
     id: egui::ViewportId,
     texture: egui::TextureHandle,
-    logical_size: egui::Vec2,
+    base_size: egui::Vec2,
+    scale: f32,
     initial_pos: egui::Pos2,
 }
 
@@ -662,7 +663,7 @@ impl ShotRustApp {
             egui::TextureOptions::LINEAR,
         );
         let scale = self.capture_scale.max(0.5);
-        let logical_size = egui::vec2(result.width() as f32 / scale, result.height() as f32 / scale);
+        let base_size = egui::vec2(result.width() as f32 / scale, result.height() as f32 / scale);
         let initial_pos = if let Some(sel) = crop {
             self.capture_origin + egui::vec2(sel.min.x / scale, sel.min.y / scale)
         } else {
@@ -672,7 +673,8 @@ impl ShotRustApp {
         self.pins.push(PinnedShot {
             id,
             texture,
-            logical_size,
+            base_size,
+            scale: 1.0,
             initial_pos,
         });
         self.hide_to_background(ctx);
@@ -680,30 +682,53 @@ impl ShotRustApp {
 
     fn show_pins(&mut self, ctx: &egui::Context) {
         let mut to_remove = Vec::new();
-        for (idx, pin) in self.pins.iter().enumerate() {
+        for (idx, pin) in self.pins.iter_mut().enumerate() {
+            let size = pin.base_size * pin.scale;
             let builder = egui::ViewportBuilder::default()
                 .with_title("ShotRust Pin")
                 .with_decorations(false)
                 .with_always_on_top()
                 .with_resizable(false)
                 .with_position(pin.initial_pos)
-                .with_inner_size(pin.logical_size);
+                .with_inner_size(size);
             let tex_id = pin.texture.id();
-            let size = pin.logical_size;
+            let pin_id = pin.id;
+            let base_size = pin.base_size;
+            let mut new_scale = pin.scale;
 
-            ctx.show_viewport_immediate(pin.id, builder, |ui, _class| {
+            ctx.show_viewport_immediate(pin_id, builder, |ui, _class| {
                 let pctx = ui.ctx().clone();
                 let mut close = false;
+                let mut scroll_y = 0.0_f32;
                 pctx.input(|i| {
-                    if i.viewport().close_requested() || i.key_pressed(egui::Key::Escape) {
+                    if i.viewport().close_requested()
+                        || i.key_pressed(egui::Key::Escape)
+                        || i.key_pressed(egui::Key::Q)
+                    {
                         close = true;
                     }
+                    scroll_y = i
+                        .events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                            _ => None,
+                        })
+                        .sum();
                 });
 
+                if scroll_y.abs() > 0.1 {
+                    let factor = if scroll_y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                    let min_s = (40.0 / base_size.x.min(base_size.y).max(1.0)).min(1.0);
+                    new_scale = (new_scale * factor).clamp(min_s.max(0.15), 4.0);
+                    pctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(base_size * new_scale));
+                }
+
+                let draw_size = base_size * new_scale;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(egui::Color32::TRANSPARENT))
                     .show(ui, |ui| {
-                        let rect = egui::Rect::from_min_size(ui.min_rect().min, size);
+                        let rect = egui::Rect::from_min_size(ui.min_rect().min, draw_size);
                         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                         ui.painter().image(
                             tex_id,
@@ -724,13 +749,14 @@ impl ShotRustApp {
                         if resp.secondary_clicked() || resp.double_clicked() {
                             close = true;
                         }
-                        resp.on_hover_text("Drag to move · Right-click / Double-click / Esc to close");
+                        resp.on_hover_text("Drag to move · Scroll to resize · Right-click / Double-click / Q / Esc to close");
                     });
 
                 if close {
                     to_remove.push(idx);
                 }
             });
+            pin.scale = new_scale;
         }
 
         for idx in to_remove.into_iter().rev() {
