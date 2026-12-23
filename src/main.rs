@@ -700,6 +700,11 @@ impl ShotRustApp {
                 TrayAction::Capture => match capture_all_monitors() {
                     Ok(cap) => {
                         self.hidden = false;
+                        self.settings_open = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                            egui::WindowLevel::AlwaysOnTop,
+                        ));
                         self.set_capture(ctx, cap);
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -708,19 +713,11 @@ impl ShotRustApp {
                     Err(err) => self.status = err,
                 },
                 TrayAction::Settings => {
-                    self.hidden = false;
-                    self.settings_open = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.open_settings_window(ctx);
                 }
                 TrayAction::CheckUpdates => {
-                    self.hidden = false;
-                    self.settings_open = true;
                     self.trigger_update_check(ctx);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.open_settings_window(ctx);
                 }
                 TrayAction::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -729,12 +726,33 @@ impl ShotRustApp {
         }
     }
 
+    fn open_settings_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        self.settings_open = true;
+        if self.texture.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::Normal,
+            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(460.0, 290.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(200.0, 160.0)));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
     fn poll_hotkey(&mut self, ctx: &egui::Context) {
         let triggered = self.hotkey_triggered.swap(false, Ordering::AcqRel);
         if triggered {
             match capture_all_monitors() {
                 Ok(cap) => {
                     self.hidden = false;
+                    self.settings_open = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                        egui::WindowLevel::AlwaysOnTop,
+                    ));
                     self.set_capture(ctx, cap);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -762,135 +780,126 @@ impl ShotRustApp {
         }
     }
 
-    fn show_settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.settings_open;
+    fn show_settings_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut apply_hotkey: Option<String> = None;
         let mut save_cfg = false;
 
-        egui::Window::new(format!("ShotRust v{CURRENT_VERSION} Settings"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label("Auto-save folder (used on Ctrl+C / Copy):");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.save_dir_input);
-                    if ui.button("Browse").clicked() {
-                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                            self.save_dir_input = folder.to_string_lossy().to_string();
-                            self.cfg.save_dir = self.save_dir_input.clone();
-                            save_cfg = true;
-                        }
-                    }
-                    if ui.button("Save").clicked() {
-                        self.cfg.save_dir = self.save_dir_input.trim().to_string();
-                        save_cfg = true;
-                    }
-                });
-                if ui.small_button("Reset to Downloads").clicked() {
-                    let dl = config::default_downloads_dir().to_string_lossy().to_string();
-                    self.save_dir_input = dl.clone();
-                    self.cfg.save_dir = dl;
+        ui.label("Auto-save folder (used on Ctrl+C / Copy):");
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.save_dir_input);
+            if ui.button("Browse").clicked() {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.save_dir_input = folder.to_string_lossy().to_string();
+                    self.cfg.save_dir = self.save_dir_input.clone();
                     save_cfg = true;
                 }
+            }
+            if ui.button("Save").clicked() {
+                self.cfg.save_dir = self.save_dir_input.trim().to_string();
+                save_cfg = true;
+            }
+        });
+        if ui.small_button("Reset to Downloads").clicked() {
+            let dl = config::default_downloads_dir().to_string_lossy().to_string();
+            self.save_dir_input = dl.clone();
+            self.cfg.save_dir = dl;
+            save_cfg = true;
+        }
 
-                ui.separator();
+        ui.separator();
 
-                ui.label("Global capture hotkey:");
+        ui.label("Global capture hotkey:");
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.hotkey_input);
+            if ui.button("Apply").clicked() {
+                apply_hotkey = Some(self.hotkey_input.clone());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for preset in HOTKEY_PRESETS {
+                if ui.button(*preset).clicked() {
+                    apply_hotkey = Some((*preset).to_string());
+                }
+            }
+        });
+        if let Some(err) = &self.hotkey_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, err);
+        }
+
+        ui.separator();
+
+        if ui
+            .checkbox(&mut self.cfg.start_with_windows, "Start with Windows")
+            .changed()
+        {
+            match config::set_start_with_windows(self.cfg.start_with_windows) {
+                Ok(()) => {
+                    save_cfg = true;
+                    self.status = if self.cfg.start_with_windows {
+                        "Start with Windows enabled".to_string()
+                    } else {
+                        "Start with Windows disabled".to_string()
+                    };
+                }
+                Err(e) => self.status = e,
+            }
+        }
+
+        ui.separator();
+
+        let mut check_updates = false;
+        match &self.update_status {
+            UpdateStatus::Idle => {
                 ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.hotkey_input);
-                    if ui.button("Apply").clicked() {
-                        apply_hotkey = Some(self.hotkey_input.clone());
+                    ui.label(format!("Current: v{CURRENT_VERSION}"));
+                    if ui.button("Check Updates").clicked() {
+                        check_updates = true;
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    for preset in HOTKEY_PRESETS {
-                        if ui.button(*preset).clicked() {
-                            apply_hotkey = Some((*preset).to_string());
-                        }
+            }
+            UpdateStatus::Checking => {
+                ui.label(format!("Current: v{CURRENT_VERSION} · Checking GitHub Releases..."));
+                ui.ctx().request_repaint();
+            }
+            UpdateStatus::UpToDate { latest } => {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(52, 199, 89),
+                        format!("Up to date · Current: v{CURRENT_VERSION} · Latest: v{latest}"),
+                    );
+                    if ui.button("Recheck").clicked() {
+                        check_updates = true;
                     }
                 });
-                if let Some(err) = &self.hotkey_error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                }
-
-                ui.separator();
-
-                if ui
-                    .checkbox(&mut self.cfg.start_with_windows, "Start with Windows")
-                    .changed()
-                {
-                    match config::set_start_with_windows(self.cfg.start_with_windows) {
-                        Ok(()) => {
-                            save_cfg = true;
-                            self.status = if self.cfg.start_with_windows {
-                                "Start with Windows enabled".to_string()
-                            } else {
-                                "Start with Windows disabled".to_string()
-                            };
-                        }
-                        Err(e) => self.status = e,
+            }
+            UpdateStatus::Available { version, url } => {
+                let url = url.clone();
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 204, 0),
+                        format!("Update available! Current: v{CURRENT_VERSION} → Latest: v{version}"),
+                    );
+                    if ui.button("Open Release").clicked() {
+                        let _ = open::that(&url);
                     }
-                }
-
-                ui.separator();
-
-                let mut check_updates = false;
-                match &self.update_status {
-                    UpdateStatus::Idle => {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("Current: v{CURRENT_VERSION}"));
-                            if ui.button("Check Updates").clicked() {
-                                check_updates = true;
-                            }
-                        });
+                });
+            }
+            UpdateStatus::Error(err) => {
+                ui.label(format!("Current: v{CURRENT_VERSION}"));
+                ui.colored_label(egui::Color32::LIGHT_RED, err);
+                ui.horizontal(|ui| {
+                    if ui.button("Retry").clicked() {
+                        check_updates = true;
                     }
-                    UpdateStatus::Checking => {
-                        ui.label(format!("Current: v{CURRENT_VERSION} · Checking GitHub Releases..."));
-                        ui.ctx().request_repaint();
+                    if ui.button("Releases").clicked() {
+                        let _ = open::that(RELEASES_URL);
                     }
-                    UpdateStatus::UpToDate { latest } => {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(52, 199, 89),
-                                format!("Up to date · Current: v{CURRENT_VERSION} · Latest: v{latest}"),
-                            );
-                            if ui.button("Recheck").clicked() {
-                                check_updates = true;
-                            }
-                        });
-                    }
-                    UpdateStatus::Available { version, url } => {
-                        let url = url.clone();
-                        ui.horizontal(|ui| {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(255, 204, 0),
-                                format!("Update available! Current: v{CURRENT_VERSION} → Latest: v{version}"),
-                            );
-                            if ui.button("Open Release").clicked() {
-                                let _ = open::that(&url);
-                            }
-                        });
-                    }
-                    UpdateStatus::Error(err) => {
-                        ui.label(format!("Current: v{CURRENT_VERSION}"));
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
-                        ui.horizontal(|ui| {
-                            if ui.button("Retry").clicked() {
-                                check_updates = true;
-                            }
-                            if ui.button("Releases").clicked() {
-                                let _ = open::that(RELEASES_URL);
-                            }
-                        });
-                    }
-                }
-                if check_updates {
-                    self.trigger_update_check(ctx);
-                }
-            });
-
-        self.settings_open = open;
+                });
+            }
+        }
+        if check_updates {
+            self.trigger_update_check(ctx);
+        }
 
         if save_cfg {
             match config::save(&self.cfg) {
@@ -903,6 +912,18 @@ impl ShotRustApp {
                 self.hotkey_error = Some(err);
             }
         }
+    }
+
+    fn show_settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        egui::Window::new(format!("ShotRust v{CURRENT_VERSION} Settings"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                self.show_settings_ui(ui, ctx);
+            });
+        self.settings_open = open;
     }
 
     fn show_floating_toolbar(
@@ -1109,6 +1130,40 @@ impl eframe::App for ShotRustApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
+
+        // Standalone compact settings window when no screenshot is active
+        if self.settings_open && self.texture.is_none() {
+            let mut close_to_tray = false;
+            ctx.input(|i| {
+                if i.viewport().close_requested() {
+                    close_to_tray = true;
+                }
+            });
+            if close_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_to_background(&ctx);
+                return;
+            }
+            if !ctx.egui_wants_keyboard_input()
+                && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.hide_to_background(&ctx);
+                return;
+            }
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.show_settings_ui(ui, &ctx);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Close").clicked() {
+                        self.hide_to_background(&ctx);
+                    }
+                    if ui.button("Quit ShotRust").clicked() {
+                        std::process::exit(0);
+                    }
+                });
+            });
+            return;
+        }
 
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
