@@ -918,19 +918,105 @@ impl ShotRustApp {
                     .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(self.tool == Tool::Select, "V")
-                                .on_hover_text("Select (V)")
-                                .clicked()
+                            // Select (cursor arrow) icon button
                             {
-                                self.tool = Tool::Select;
+                                let active = self.tool == Tool::Select;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 22.0),
+                                    egui::Sense::click(),
+                                );
+                                let bg = if active {
+                                    egui::Color32::from_rgb(138, 92, 246)
+                                } else if resp.hovered() {
+                                    egui::Color32::from_gray(52)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(rect, 5.0, bg);
+                                let c = rect.center();
+                                let fg = if active {
+                                    egui::Color32::WHITE
+                                } else {
+                                    egui::Color32::from_gray(220)
+                                };
+                                let arrow = vec![
+                                    c + egui::vec2(-4.0, -6.5),
+                                    c + egui::vec2(-4.0, 5.5),
+                                    c + egui::vec2(-0.8, 2.7),
+                                    c + egui::vec2(1.4, 6.8),
+                                    c + egui::vec2(3.1, 5.9),
+                                    c + egui::vec2(0.9, 1.9),
+                                    c + egui::vec2(4.7, 1.6),
+                                ];
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    arrow,
+                                    fg,
+                                    egui::Stroke::NONE,
+                                ));
+                                if resp.on_hover_text("Select (V)").clicked() {
+                                    self.tool = Tool::Select;
+                                }
                             }
-                            if ui
-                                .selectable_label(self.tool == Tool::Pen, "A")
-                                .on_hover_text("Pen (A)")
-                                .clicked()
+
+                            // Pen (angled pencil) icon button
                             {
-                                self.tool = Tool::Pen;
+                                let active = self.tool == Tool::Pen;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 22.0),
+                                    egui::Sense::click(),
+                                );
+                                let bg = if active {
+                                    egui::Color32::from_rgb(138, 92, 246)
+                                } else if resp.hovered() {
+                                    egui::Color32::from_gray(52)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(rect, 5.0, bg);
+                                let c = rect.center();
+                                let fg = if active {
+                                    egui::Color32::WHITE
+                                } else {
+                                    egui::Color32::from_gray(220)
+                                };
+                                let stroke = egui::Stroke::new(1.7, fg);
+                                // Pencil body diagonal from top-right to bottom-left
+                                let body = vec![
+                                    c + egui::vec2(3.5, -5.8),
+                                    c + egui::vec2(6.0, -3.3),
+                                    c + egui::vec2(-2.2, 4.9),
+                                    c + egui::vec2(-4.7, 2.4),
+                                ];
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    body,
+                                    fg,
+                                    egui::Stroke::NONE,
+                                ));
+                                // Tip triangle
+                                let tip = vec![
+                                    c + egui::vec2(-4.7, 2.4),
+                                    c + egui::vec2(-2.2, 4.9),
+                                    c + egui::vec2(-6.2, 6.2),
+                                ];
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    tip,
+                                    fg,
+                                    egui::Stroke::NONE,
+                                ));
+                                // Small separator notch near eraser end
+                                let cut = if active {
+                                    egui::Color32::from_rgb(138, 92, 246)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(24, 24, 28, 225)
+                                };
+                                ui.painter().line_segment(
+                                    [c + egui::vec2(2.0, -4.3), c + egui::vec2(4.5, -1.8)],
+                                    egui::Stroke::new(1.2, cut),
+                                );
+                                let _ = stroke;
+                                if resp.on_hover_text("Pen (A)").clicked() {
+                                    self.tool = Tool::Pen;
+                                }
                             }
 
                             ui.separator();
