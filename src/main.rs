@@ -905,10 +905,33 @@ impl ShotRustApp {
         }
     }
 
-    fn show_floating_toolbar(&mut self, ctx: &egui::Context) {
-        egui::Area::new(egui::Id::unique("floating_toolbar"))
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0))
-            .show(ctx, |ui| {
+    fn show_floating_toolbar(
+        &mut self,
+        ctx: &egui::Context,
+        selection_screen: Option<egui::Rect>,
+        is_full: bool,
+        canvas_rect: egui::Rect,
+    ) {
+        let mut area = egui::Area::new(egui::Id::unique("floating_toolbar"));
+        if !is_full {
+            if let Some(sel_s) = selection_screen {
+                const EST_W: f32 = 270.0;
+                const EST_H: f32 = 34.0;
+                let mut x = sel_s.center().x - EST_W * 0.5;
+                x = x.clamp(canvas_rect.min.x + 8.0, (canvas_rect.max.x - EST_W - 8.0).max(canvas_rect.min.x + 8.0));
+                let mut y = sel_s.max.y + 8.0;
+                if y + EST_H > canvas_rect.max.y - 8.0 {
+                    y = (sel_s.min.y - EST_H - 8.0).max(canvas_rect.min.y + 8.0);
+                }
+                area = area.fixed_pos(egui::pos2(x, y));
+            } else {
+                area = area.anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0));
+            }
+        } else {
+            area = area.anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0));
+        }
+
+        area.show(ctx, |ui| {
                 ui.style_mut().visuals = egui::Visuals::dark();
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                 egui::Frame::new()
@@ -1127,6 +1150,10 @@ impl eframe::App for ShotRustApp {
         }
 
         // Fullscreen canvas (no margins)
+        let mut toolbar_sel_screen: Option<egui::Rect> = None;
+        let mut toolbar_is_full = false;
+        let mut toolbar_canvas_rect = ctx.content_rect();
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ui, |ui| {
@@ -1138,6 +1165,7 @@ impl eframe::App for ShotRustApp {
                 };
 
                 let canvas_rect = ui.max_rect();
+                toolbar_canvas_rect = canvas_rect;
                 let img_size = tex.resolution_vec2();
                 let scale = (canvas_rect.width() / img_size.x)
                     .min(canvas_rect.height() / img_size.y);
@@ -1228,6 +1256,8 @@ impl eframe::App for ShotRustApp {
                 let dim = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 145);
                 if let Some(sel) = self.selection {
                     let s = egui::Rect::from_two_pos(to_screen(sel.min), to_screen(sel.max));
+                    toolbar_sel_screen = Some(s);
+                    toolbar_is_full = sel.width() >= img_size.x - 1.0 && sel.height() >= img_size.y - 1.0;
                     // Top
                     painter.rect_filled(
                         egui::Rect::from_min_max(img_rect.min, egui::pos2(img_rect.max.x, s.min.y)),
@@ -1305,7 +1335,7 @@ impl eframe::App for ShotRustApp {
             });
 
         if self.selection.is_some() && self.drag_start.is_none() {
-            self.show_floating_toolbar(&ctx);
+            self.show_floating_toolbar(&ctx, toolbar_sel_screen, toolbar_is_full, toolbar_canvas_rect);
         }
 
         if self.settings_open {
