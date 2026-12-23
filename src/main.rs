@@ -447,15 +447,16 @@ impl ShotRustApp {
         }
     }
 
-    fn copy_and_save(&mut self) {
+    fn copy_and_save(&mut self, ctx: &egui::Context) -> bool {
         let Some(base) = &self.image else {
             self.status = "No image to copy".to_string();
-            return;
+            return false;
         };
 
         let result = render_annotated_crop(base, &self.strokes, self.selection);
 
         // 1. Copy to clipboard
+        let copy_ok;
         let copy_msg = match Clipboard::new() {
             Ok(mut clipboard) => {
                 let data = ImageData {
@@ -464,11 +465,20 @@ impl ShotRustApp {
                     bytes: Cow::Borrowed(result.as_raw()),
                 };
                 match clipboard.set_image(data) {
-                    Ok(()) => "Copied".to_string(),
-                    Err(e) => format!("Copy err: {e}"),
+                    Ok(()) => {
+                        copy_ok = true;
+                        "Copied".to_string()
+                    }
+                    Err(e) => {
+                        copy_ok = false;
+                        format!("Copy err: {e}")
+                    }
                 }
             }
-            Err(e) => format!("Clipboard err: {e}"),
+            Err(e) => {
+                copy_ok = false;
+                format!("Clipboard err: {e}")
+            }
         };
 
         // 2. Auto-save to configured folder (default: Downloads), no prompt!
@@ -489,6 +499,10 @@ impl ShotRustApp {
         };
 
         self.status = format!("{copy_msg} · {save_msg}");
+        if copy_ok {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        copy_ok
     }
 
     fn apply_hotkey(&mut self, spec: &str, persist: bool) -> Result<(), String> {
@@ -749,7 +763,7 @@ impl ShotRustApp {
                                 self.select_all();
                             }
                             if ui.button("Copy+Save (Ctrl+C)").clicked() {
-                                self.copy_and_save();
+                                self.copy_and_save(ctx);
                             }
                             if ui.button("Recapture").clicked() {
                                 match capture_all_monitors() {
@@ -799,7 +813,7 @@ impl eframe::App for ShotRustApp {
                 self.select_all();
             }
             if ctrl_c {
-                self.copy_and_save();
+                self.copy_and_save(&ctx);
             }
             if ctrl_z {
                 self.strokes.pop();
