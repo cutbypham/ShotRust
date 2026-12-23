@@ -409,6 +409,13 @@ fn make_tray_icon() -> Option<Icon> {
     Icon::from_rgba(rgba, size, size).ok()
 }
 
+struct PinnedShot {
+    id: egui::ViewportId,
+    texture: egui::TextureHandle,
+    logical_size: egui::Vec2,
+    initial_pos: egui::Pos2,
+}
+
 struct ShotRustApp {
     image: Option<RgbaImage>,
     texture: Option<egui::TextureHandle>,
@@ -437,6 +444,12 @@ struct ShotRustApp {
     active_hotkey_id: Arc<std::sync::atomic::AtomicU32>,
     hotkey_triggered: Arc<AtomicBool>,
     hidden: bool,
+
+    // Capture metadata & pins
+    capture_origin: egui::Pos2,
+    capture_scale: f32,
+    pins: Vec<PinnedShot>,
+    next_pin_id: u64,
 
     // System tray
     _tray_icon: Option<TrayIcon>,
@@ -487,7 +500,7 @@ impl ShotRustApp {
 
         let _ = menu.append(&item_capture);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&MenuItem::new("A · Select   S · Pen   D · Rect", false, None));
+        let _ = menu.append(&MenuItem::new("A · Select   S · Pen   D · Rect   F · Pin", false, None));
         let _ = menu.append(&MenuItem::new("Shift+Drag · Square   Scroll · Thickness", false, None));
         let _ = menu.append(&MenuItem::new("Ctrl+A · All   Ctrl+C · Copy+Save", false, None));
         let _ = menu.append(&MenuItem::new("Ctrl+Z · Undo   Esc · Hide", false, None));
@@ -572,6 +585,10 @@ impl ShotRustApp {
             active_hotkey_id,
             hotkey_triggered,
             hidden: true,
+            capture_origin: egui::pos2(120.0, 120.0),
+            capture_scale: 1.0,
+            pins: Vec::new(),
+            next_pin_id: 1,
             _tray_icon,
             tray_actions,
             update_status: UpdateStatus::Idle,
@@ -618,14 +635,107 @@ impl ShotRustApp {
         self.tool = Tool::Select;
 
         let scale = cap.primary_scale.max(0.5);
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-            cap.origin_x as f32 / scale,
-            cap.origin_y as f32 / scale,
-        )));
+        self.capture_origin = egui::pos2(cap.origin_x as f32 / scale, cap.origin_y as f32 / scale);
+        self.capture_scale = scale;
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(self.capture_origin));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
             size[0] as f32 / scale,
             size[1] as f32 / scale,
         )));
+    }
+
+    fn pin_selection(&mut self, ctx: &egui::Context) {
+        let Some(base) = &self.image else {
+            return;
+        };
+        let crop = self.selection;
+        let result = render_annotated_crop(base, &self.annotations, crop);
+        let size = [result.width() as usize, result.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, result.as_raw());
+
+        let pin_num = self.next_pin_id;
+        self.next_pin_id += 1;
+        let id = egui::ViewportId::from_hash_of(format!("shotrust_pin_{pin_num}"));
+        let texture = ctx.load_texture(
+            format!("pin_tex_{pin_num}"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        let scale = self.capture_scale.max(0.5);
+        let logical_size = egui::vec2(result.width() as f32 / scale, result.height() as f32 / scale);
+        let initial_pos = if let Some(sel) = crop {
+            self.capture_origin + egui::vec2(sel.min.x / scale, sel.min.y / scale)
+        } else {
+            self.capture_origin + egui::vec2(80.0, 80.0)
+        };
+
+        self.pins.push(PinnedShot {
+            id,
+            texture,
+            logical_size,
+            initial_pos,
+        });
+        self.hide_to_background(ctx);
+    }
+
+    fn show_pins(&mut self, ctx: &egui::Context) {
+        let mut to_remove = Vec::new();
+        for (idx, pin) in self.pins.iter().enumerate() {
+            let builder = egui::ViewportBuilder::default()
+                .with_title("ShotRust Pin")
+                .with_decorations(false)
+                .with_always_on_top()
+                .with_resizable(false)
+                .with_position(pin.initial_pos)
+                .with_inner_size(pin.logical_size);
+            let tex_id = pin.texture.id();
+            let size = pin.logical_size;
+
+            ctx.show_viewport_immediate(pin.id, builder, |ui, _class| {
+                let pctx = ui.ctx().clone();
+                let mut close = false;
+                pctx.input(|i| {
+                    if i.viewport().close_requested() || i.key_pressed(egui::Key::Escape) {
+                        close = true;
+                    }
+                });
+
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(egui::Color32::TRANSPARENT))
+                    .show(ui, |ui| {
+                        let rect = egui::Rect::from_min_size(ui.min_rect().min, size);
+                        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                        ui.painter().image(
+                            tex_id,
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                        // Subtle 1px border so white screenshots still stand out
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.0,
+                            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(138, 92, 246, 180)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if resp.drag_started() {
+                            pctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                        if resp.secondary_clicked() || resp.double_clicked() {
+                            close = true;
+                        }
+                        resp.on_hover_text("Drag to move · Right-click / Double-click / Esc to close");
+                    });
+
+                if close {
+                    to_remove.push(idx);
+                }
+            });
+        }
+
+        for idx in to_remove.into_iter().rev() {
+            self.pins.remove(idx);
+        }
     }
 
     fn select_all(&mut self) {
@@ -1218,6 +1328,9 @@ impl eframe::App for ShotRustApp {
         self.poll_tray_actions(&ctx);
         self.poll_hotkey(&ctx);
         self.poll_update();
+        if !self.pins.is_empty() {
+            self.show_pins(&ctx);
+        }
         if self.hidden {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             return;
@@ -1260,7 +1373,7 @@ impl eframe::App for ShotRustApp {
 
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
-            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_s, key_d, key_esc, scroll_y) = ctx.input(|i| {
+            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_s, key_d, key_f, key_esc, scroll_y) = ctx.input(|i| {
                 let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let cmd = i.modifiers.ctrl || i.modifiers.command;
                 (
@@ -1270,6 +1383,7 @@ impl eframe::App for ShotRustApp {
                     !cmd && i.key_pressed(egui::Key::A),
                     !cmd && i.key_pressed(egui::Key::S),
                     !cmd && i.key_pressed(egui::Key::D),
+                    !cmd && i.key_pressed(egui::Key::F),
                     i.key_pressed(egui::Key::Escape),
                     i.events
                         .iter()
@@ -1307,6 +1421,10 @@ impl eframe::App for ShotRustApp {
             }
             if key_d {
                 self.tool = Tool::Rect;
+            }
+            if key_f {
+                self.pin_selection(&ctx);
+                return;
             }
             if key_esc {
                 if self.settings_open {
