@@ -50,14 +50,22 @@ const COLOR_SWATCHES: &[[u8; 4]] = &[
 enum Tool {
     Select,
     Pen,
+    Rect,
 }
 
 #[derive(Debug, Clone)]
-struct Stroke {
-    /// Points in normalized image-pixel coordinates `[0..img_w, 0..img_h]`.
-    points: Vec<egui::Pos2>,
-    color: [u8; 4],
-    width: f32,
+enum Annotation {
+    Stroke {
+        /// Points in normalized image-pixel coordinates `[0..img_w, 0..img_h]`.
+        points: Vec<egui::Pos2>,
+        color: [u8; 4],
+        width: f32,
+    },
+    Rect {
+        rect: egui::Rect,
+        color: [u8; 4],
+        width: f32,
+    },
 }
 
 struct CaptureResult {
@@ -313,17 +321,35 @@ fn draw_segment(img: &mut RgbaImage, a: egui::Pos2, b: egui::Pos2, width: f32, c
 
 fn render_annotated_crop(
     base: &RgbaImage,
-    strokes: &[Stroke],
+    annotations: &[Annotation],
     crop: Option<egui::Rect>,
 ) -> RgbaImage {
     let mut full = base.clone();
-    for stroke in strokes {
-        if stroke.points.len() == 1 {
-            let p = stroke.points[0];
-            draw_disc(&mut full, p.x, p.y, stroke.width * 0.5, stroke.color);
-        } else {
-            for pair in stroke.points.windows(2) {
-                draw_segment(&mut full, pair[0], pair[1], stroke.width, stroke.color);
+    for ann in annotations {
+        match ann {
+            Annotation::Stroke {
+                points,
+                color,
+                width,
+            } => {
+                if points.len() == 1 {
+                    let p = points[0];
+                    draw_disc(&mut full, p.x, p.y, *width * 0.5, *color);
+                } else {
+                    for pair in points.windows(2) {
+                        draw_segment(&mut full, pair[0], pair[1], *width, *color);
+                    }
+                }
+            }
+            Annotation::Rect { rect, color, width } => {
+                let tl = rect.left_top();
+                let tr = rect.right_top();
+                let br = rect.right_bottom();
+                let bl = rect.left_bottom();
+                draw_segment(&mut full, tl, tr, *width, *color);
+                draw_segment(&mut full, tr, br, *width, *color);
+                draw_segment(&mut full, br, bl, *width, *color);
+                draw_segment(&mut full, bl, tl, *width, *color);
             }
         }
     }
@@ -392,10 +418,11 @@ struct ShotRustApp {
     selection: Option<egui::Rect>,
     drag_start: Option<egui::Pos2>,
 
-    // Pen annotations in image-pixel coordinates
+    // Annotations in image-pixel coordinates
     tool: Tool,
-    strokes: Vec<Stroke>,
-    active_stroke: Option<Stroke>,
+    annotations: Vec<Annotation>,
+    active_annotation: Option<Annotation>,
+    shape_start: Option<egui::Pos2>,
 
     // Config & windows
     cfg: config::AppConfig,
@@ -448,7 +475,8 @@ impl ShotRustApp {
         let tray_actions = Arc::new(Mutex::new(Vec::<TrayAction>::new()));
         let mut _tray_icon = None;
         let menu = Menu::new();
-        let item_capture = MenuItem::new("Capture All Screens", true, None);
+        let capture_label = format!("Capture All Screens ({})", cfg.hotkey);
+        let item_capture = MenuItem::new(&capture_label, true, None);
         let item_settings = MenuItem::new("Settings", true, None);
         let item_updates = MenuItem::new("Check Updates", true, None);
         let item_quit = MenuItem::new("Quit", true, None);
@@ -458,6 +486,12 @@ impl ShotRustApp {
         let id_quit: MenuId = item_quit.id().clone();
 
         let _ = menu.append(&item_capture);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&MenuItem::new("V · Select   A · Pen   R · Rect", false, None));
+        let _ = menu.append(&MenuItem::new("Shift+Drag · Square   Scroll · Thickness", false, None));
+        let _ = menu.append(&MenuItem::new("Ctrl+A · All   Ctrl+C · Copy+Save", false, None));
+        let _ = menu.append(&MenuItem::new("Ctrl+Z · Undo   Esc · Hide", false, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_settings);
         let _ = menu.append(&item_updates);
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -525,8 +559,9 @@ impl ShotRustApp {
             selection: None,
             drag_start: None,
             tool: Tool::Select,
-            strokes: Vec::new(),
-            active_stroke: None,
+            annotations: Vec::new(),
+            active_annotation: None,
+            shape_start: None,
             cfg,
             settings_open: false,
             hotkey_input,
@@ -577,8 +612,9 @@ impl ShotRustApp {
         self.image = Some(img);
         self.selection = None;
         self.drag_start = None;
-        self.strokes.clear();
-        self.active_stroke = None;
+        self.annotations.clear();
+        self.active_annotation = None;
+        self.shape_start = None;
         self.tool = Tool::Select;
 
         let scale = cap.primary_scale.max(0.5);
@@ -608,7 +644,7 @@ impl ShotRustApp {
             return false;
         };
 
-        let result = render_annotated_crop(base, &self.strokes, self.selection);
+        let result = render_annotated_crop(base, &self.annotations, self.selection);
 
         // 1. Copy to clipboard
         let copy_ok;
@@ -664,9 +700,10 @@ impl ShotRustApp {
         self.hidden = true;
         self.settings_open = false;
         self.drag_start = None;
-        self.active_stroke = None;
+        self.active_annotation = None;
+        self.shape_start = None;
         self.selection = None;
-        self.strokes.clear();
+        self.annotations.clear();
         self.image = None;
         self.texture = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -958,7 +995,7 @@ impl ShotRustApp {
         let mut area = egui::Area::new(egui::Id::unique("floating_toolbar"));
         if !is_full {
             if let Some(sel_s) = selection_screen {
-                const EST_W: f32 = 270.0;
+                const EST_W: f32 = 300.0;
                 const EST_H: f32 = 34.0;
                 let mut x = sel_s.center().x - EST_W * 0.5;
                 x = x.clamp(canvas_rect.min.x + 8.0, (canvas_rect.max.x - EST_W - 8.0).max(canvas_rect.min.x + 8.0));
@@ -1085,6 +1122,40 @@ impl ShotRustApp {
                                 }
                             }
 
+                            // Rectangle / Square icon button
+                            {
+                                let active = self.tool == Tool::Rect;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 22.0),
+                                    egui::Sense::click(),
+                                );
+                                let bg = if active {
+                                    egui::Color32::from_rgb(138, 92, 246)
+                                } else if resp.hovered() {
+                                    egui::Color32::from_gray(52)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(rect, 5.0, bg);
+                                let fg = if active {
+                                    egui::Color32::WHITE
+                                } else {
+                                    egui::Color32::from_gray(220)
+                                };
+                                ui.painter().rect_stroke(
+                                    egui::Rect::from_center_size(
+                                        rect.center(),
+                                        egui::vec2(12.0, 10.0),
+                                    ),
+                                    1.5,
+                                    egui::Stroke::new(1.8, fg),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if resp.on_hover_text("Rectangle (R) · Hold Shift for square").clicked() {
+                                    self.tool = Tool::Rect;
+                                }
+                            }
+
                             ui.separator();
 
                             for &sw in COLOR_SWATCHES {
@@ -1189,7 +1260,7 @@ impl eframe::App for ShotRustApp {
 
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
-            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_v, key_esc) = ctx.input(|i| {
+            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_r, key_v, key_esc, scroll_y) = ctx.input(|i| {
                 let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let cmd = i.modifiers.ctrl || i.modifiers.command;
                 (
@@ -1197,10 +1268,21 @@ impl eframe::App for ShotRustApp {
                     copy_event || (cmd && i.key_pressed(egui::Key::C)),
                     cmd && i.key_pressed(egui::Key::Z),
                     !cmd && i.key_pressed(egui::Key::A),
+                    !cmd && i.key_pressed(egui::Key::R),
                     i.key_pressed(egui::Key::V),
                     i.key_pressed(egui::Key::Escape),
+                    i.smooth_scroll_delta.y,
                 )
             });
+
+            if scroll_y.abs() > 0.1 {
+                let delta = if scroll_y > 0.0 { 1.0 } else { -1.0 };
+                let next = (self.cfg.pen_width + delta).clamp(1.0, 24.0);
+                if (next - self.cfg.pen_width).abs() > 0.01 {
+                    self.cfg.pen_width = next;
+                    let _ = config::save(&self.cfg);
+                }
+            }
 
             if ctrl_a {
                 self.select_all();
@@ -1209,10 +1291,13 @@ impl eframe::App for ShotRustApp {
                 self.copy_and_save(&ctx);
             }
             if ctrl_z {
-                self.strokes.pop();
+                self.annotations.pop();
             }
             if key_a {
                 self.tool = Tool::Pen;
+            }
+            if key_r {
+                self.tool = Tool::Rect;
             }
             if key_v {
                 self.tool = Tool::Select;
@@ -1296,22 +1381,61 @@ impl eframe::App for ShotRustApp {
                         Tool::Pen => {
                             if response.drag_started() {
                                 if let Some(pos) = response.interact_pointer_pos() {
-                                    self.active_stroke = Some(Stroke {
+                                    self.active_annotation = Some(Annotation::Stroke {
                                         points: vec![to_img(pos)],
                                         color: self.cfg.pen_color,
                                         width: self.cfg.pen_width / scale.max(0.1),
                                     });
                                 }
                             } else if response.dragged() {
-                                if let (Some(stroke), Some(pos)) =
-                                    (&mut self.active_stroke, response.interact_pointer_pos())
+                                if let (Some(Annotation::Stroke { points, .. }), Some(pos)) =
+                                    (&mut self.active_annotation, response.interact_pointer_pos())
                                 {
-                                    stroke.points.push(to_img(pos));
+                                    points.push(to_img(pos));
                                 }
                             } else if response.drag_stopped() {
-                                if let Some(stroke) = self.active_stroke.take() {
-                                    if !stroke.points.is_empty() {
-                                        self.strokes.push(stroke);
+                                if let Some(ann) = self.active_annotation.take() {
+                                    self.annotations.push(ann);
+                                }
+                            }
+                        }
+                        Tool::Rect => {
+                            let shift = ctx.input(|i| i.modifiers.shift);
+                            if response.drag_started() {
+                                if let Some(pos) = response.interact_pointer_pos() {
+                                    let p = to_img(pos);
+                                    self.shape_start = Some(p);
+                                    self.active_annotation = Some(Annotation::Rect {
+                                        rect: egui::Rect::from_two_pos(p, p),
+                                        color: self.cfg.pen_color,
+                                        width: self.cfg.pen_width / scale.max(0.1),
+                                    });
+                                }
+                            } else if response.dragged() {
+                                if let (Some(start), Some(pos)) =
+                                    (self.shape_start, response.interact_pointer_pos())
+                                {
+                                    let mut cur = to_img(pos);
+                                    if shift {
+                                        let dx = cur.x - start.x;
+                                        let dy = cur.y - start.y;
+                                        let side = dx.abs().max(dy.abs());
+                                        cur.x = start.x + side * dx.signum();
+                                        cur.y = start.y + side * dy.signum();
+                                    }
+                                    self.active_annotation = Some(Annotation::Rect {
+                                        rect: egui::Rect::from_two_pos(start, cur),
+                                        color: self.cfg.pen_color,
+                                        width: self.cfg.pen_width / scale.max(0.1),
+                                    });
+                                }
+                            } else if response.drag_stopped() {
+                                self.shape_start = None;
+                                if let Some(ann) = self.active_annotation.take() {
+                                    if let Annotation::Rect { rect, .. } = ann {
+                                        if rect.width() >= 2.0 && rect.height() >= 2.0 {
+                                            self.annotations.push(ann);
+                                        }
                                     }
                                 }
                             }
@@ -1386,28 +1510,44 @@ impl eframe::App for ShotRustApp {
                     painter.rect_filled(img_rect, 0.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90));
                 }
 
-                // Draw committed + active pen strokes
-                let draw_stroke = |stroke: &Stroke| {
-                    let color = egui::Color32::from_rgba_unmultiplied(
-                        stroke.color[0],
-                        stroke.color[1],
-                        stroke.color[2],
-                        stroke.color[3],
-                    );
-                    let sw = (stroke.width * scale).max(1.0);
-                    if stroke.points.len() == 1 {
-                        painter.circle_filled(to_screen(stroke.points[0]), sw * 0.5, color);
-                    } else {
-                        let pts: Vec<egui::Pos2> =
-                            stroke.points.iter().map(|p| to_screen(*p)).collect();
-                        painter.add(egui::Shape::line(pts, egui::Stroke::new(sw, color)));
+                // Draw committed + active annotations
+                let draw_ann = |ann: &Annotation| match ann {
+                    Annotation::Stroke {
+                        points,
+                        color,
+                        width,
+                    } => {
+                        let c = egui::Color32::from_rgba_unmultiplied(
+                            color[0], color[1], color[2], color[3],
+                        );
+                        let sw = (*width * scale).max(1.0);
+                        if points.len() == 1 {
+                            painter.circle_filled(to_screen(points[0]), sw * 0.5, c);
+                        } else {
+                            let pts: Vec<egui::Pos2> =
+                                points.iter().map(|p| to_screen(*p)).collect();
+                            painter.add(egui::Shape::line(pts, egui::Stroke::new(sw, c)));
+                        }
+                    }
+                    Annotation::Rect { rect, color, width } => {
+                        let c = egui::Color32::from_rgba_unmultiplied(
+                            color[0], color[1], color[2], color[3],
+                        );
+                        let sw = (*width * scale).max(1.0);
+                        let sr = egui::Rect::from_two_pos(to_screen(rect.min), to_screen(rect.max));
+                        painter.rect_stroke(
+                            sr,
+                            0.0,
+                            egui::Stroke::new(sw, c),
+                            egui::StrokeKind::Middle,
+                        );
                     }
                 };
-                for stroke in &self.strokes {
-                    draw_stroke(stroke);
+                for ann in &self.annotations {
+                    draw_ann(ann);
                 }
-                if let Some(stroke) = &self.active_stroke {
-                    draw_stroke(stroke);
+                if let Some(ann) = &self.active_annotation {
+                    draw_ann(ann);
                 }
             });
 
