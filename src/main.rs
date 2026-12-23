@@ -69,25 +69,12 @@ struct CaptureResult {
 }
 
 fn main() -> eframe::Result<()> {
-    let initial = capture_all_monitors();
-
-    let mut viewport = egui::ViewportBuilder::default()
+    let viewport = egui::ViewportBuilder::default()
         .with_title(format!("ShotRust v{CURRENT_VERSION}"))
         .with_decorations(false)
-        .with_always_on_top();
-
-    if let Ok(ref cap) = initial {
-        let scale = cap.primary_scale.max(0.5);
-        let x = cap.origin_x as f32 / scale;
-        let y = cap.origin_y as f32 / scale;
-        let w = cap.image.width() as f32 / scale;
-        let h = cap.image.height() as f32 / scale;
-        viewport = viewport
-            .with_position([x, y])
-            .with_inner_size([w, h]);
-    } else {
-        viewport = viewport.with_inner_size([1100.0, 700.0]);
-    }
+        .with_always_on_top()
+        .with_visible(false)
+        .with_inner_size([1100.0, 700.0]);
 
     let options = eframe::NativeOptions {
         viewport,
@@ -97,7 +84,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ShotRust",
         options,
-        Box::new(move |cc| Ok(Box::new(ShotRustApp::new(cc, initial)))),
+        Box::new(move |cc| Ok(Box::new(ShotRustApp::new(cc)))),
     )
 }
 
@@ -419,7 +406,7 @@ struct ShotRustApp {
 }
 
 impl ShotRustApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial: Result<CaptureResult, String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = config::load();
         let hotkey_input = cfg.hotkey.clone();
         let save_dir_input = cfg.save_dir.clone();
@@ -534,17 +521,12 @@ impl ShotRustApp {
             registered_hotkey: None,
             active_hotkey_id,
             hotkey_triggered,
-            hidden: false,
+            hidden: true,
             _tray_icon,
             tray_actions,
             update_status: UpdateStatus::Idle,
             update_rx: None,
         };
-
-        match initial {
-            Ok(cap) => app.set_capture(&cc.egui_ctx, cap),
-            Err(err) => app.status = err,
-        }
 
         let initial_key = app.cfg.hotkey.clone();
         if let Err(err) = app.apply_hotkey(&initial_key, false) {
@@ -666,6 +648,10 @@ impl ShotRustApp {
         self.settings_open = false;
         self.drag_start = None;
         self.active_stroke = None;
+        self.selection = None;
+        self.strokes.clear();
+        self.image = None;
+        self.texture = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
