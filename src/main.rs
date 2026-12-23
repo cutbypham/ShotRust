@@ -74,7 +74,8 @@ fn main() -> eframe::Result<()> {
         .with_decorations(false)
         .with_always_on_top()
         .with_visible(false)
-        .with_inner_size([1100.0, 700.0]);
+        .with_position([-32000.0, -32000.0])
+        .with_inner_size([1.0, 1.0]);
 
     let options = eframe::NativeOptions {
         viewport,
@@ -536,6 +537,8 @@ impl ShotRustApp {
         if app.cfg.start_with_windows {
             let _ = config::set_start_with_windows(true);
         }
+        cc.egui_ctx
+            .send_viewport_cmd(egui::ViewportCommand::Visible(false));
 
         app
     }
@@ -993,6 +996,7 @@ impl eframe::App for ShotRustApp {
         self.poll_hotkey(&ctx);
         self.poll_update();
         if self.hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
