@@ -1,0 +1,11 @@
+[package]
+name = "shotrust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+arboard = "3.7.0"
+eframe = "0.38.1"
+image = "0.25.10"
+rfd = "0.18.0"
+xcap = "0.11.0"
