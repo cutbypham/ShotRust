@@ -551,6 +551,9 @@ impl ShotRustApp {
             app.hotkey_error = Some(err.clone());
             app.status = format!("Hotkey warning: {err}");
         }
+        if app.cfg.start_with_windows {
+            let _ = config::set_start_with_windows(true);
+        }
 
         app
     }
@@ -820,6 +823,25 @@ impl ShotRustApp {
                 });
                 if let Some(err) = &self.hotkey_error {
                     ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+
+                ui.separator();
+
+                if ui
+                    .checkbox(&mut self.cfg.start_with_windows, "Start with Windows")
+                    .changed()
+                {
+                    match config::set_start_with_windows(self.cfg.start_with_windows) {
+                        Ok(()) => {
+                            save_cfg = true;
+                            self.status = if self.cfg.start_with_windows {
+                                "Start with Windows enabled".to_string()
+                            } else {
+                                "Start with Windows disabled".to_string()
+                            };
+                        }
+                        Err(e) => self.status = e,
+                    }
                 }
 
                 ui.separator();
