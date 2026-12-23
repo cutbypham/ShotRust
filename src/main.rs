@@ -14,7 +14,10 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use updater::{UpdateStatus, CURRENT_VERSION, RELEASES_URL};
 use xcap::Monitor;
@@ -357,6 +360,9 @@ struct ShotRustApp {
     // Global hotkey
     hotkey_manager: Option<GlobalHotKeyManager>,
     registered_hotkey: Option<HotKey>,
+    active_hotkey_id: Arc<std::sync::atomic::AtomicU32>,
+    hotkey_triggered: Arc<AtomicBool>,
+    hidden: bool,
 
     // Updates
     update_status: UpdateStatus,
@@ -369,6 +375,23 @@ impl ShotRustApp {
         let hotkey_input = cfg.hotkey.clone();
         let save_dir_input = cfg.save_dir.clone();
         let hotkey_manager = GlobalHotKeyManager::new().ok();
+
+        let active_hotkey_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let hotkey_triggered = Arc::new(AtomicBool::new(false));
+        {
+            let ctx = cc.egui_ctx.clone();
+            let id_ref = Arc::clone(&active_hotkey_id);
+            let flag = Arc::clone(&hotkey_triggered);
+            thread::spawn(move || {
+                while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
+                    let target = id_ref.load(Ordering::Relaxed);
+                    if target != 0 && event.id == target && event.state == HotKeyState::Pressed {
+                        flag.store(true, Ordering::Release);
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
 
         let mut app = Self {
             image: None,
@@ -386,6 +409,9 @@ impl ShotRustApp {
             save_dir_input,
             hotkey_manager,
             registered_hotkey: None,
+            active_hotkey_id,
+            hotkey_triggered,
+            hidden: false,
             update_status: UpdateStatus::Idle,
             update_rx: None,
         };
@@ -502,9 +528,17 @@ impl ShotRustApp {
 
         self.status = format!("{copy_msg} · {save_msg}");
         if copy_ok {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.hide_to_background(ctx);
         }
         copy_ok
+    }
+
+    fn hide_to_background(&mut self, ctx: &egui::Context) {
+        self.hidden = true;
+        self.settings_open = false;
+        self.drag_start = None;
+        self.active_stroke = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     fn apply_hotkey(&mut self, spec: &str, persist: bool) -> Result<(), String> {
@@ -524,6 +558,7 @@ impl ShotRustApp {
         }
 
         self.registered_hotkey = Some(new_hotkey);
+        self.active_hotkey_id.store(new_hotkey.id(), Ordering::Relaxed);
         self.cfg.hotkey = spec.trim().to_string();
         self.hotkey_input = self.cfg.hotkey.clone();
         self.hotkey_error = None;
@@ -538,20 +573,11 @@ impl ShotRustApp {
     }
 
     fn poll_hotkey(&mut self, ctx: &egui::Context) {
-        let Some(active) = self.registered_hotkey else {
-            return;
-        };
-
-        let mut triggered = false;
-        while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            if event.id == active.id() && event.state == HotKeyState::Pressed {
-                triggered = true;
-            }
-        }
-
+        let triggered = self.hotkey_triggered.swap(false, Ordering::AcqRel);
         if triggered {
             match capture_all_monitors() {
                 Ok(cap) => {
+                    self.hidden = false;
                     self.set_capture(ctx, cap);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -776,7 +802,10 @@ impl ShotRustApp {
                             if ui.button("Settings").clicked() {
                                 self.settings_open = !self.settings_open;
                             }
-                            if ui.button("Close (Esc)").clicked() {
+                            if ui.button("Hide (Esc)").clicked() {
+                                self.hide_to_background(ctx);
+                            }
+                            if ui.button("Quit").clicked() {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         });
@@ -796,6 +825,9 @@ impl eframe::App for ShotRustApp {
         let ctx = ui.ctx().clone();
         self.poll_hotkey(&ctx);
         self.poll_update();
+        if self.hidden {
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(100));
 
         // Keyboard shortcuts (ignore when typing inside Settings)
@@ -832,7 +864,7 @@ impl eframe::App for ShotRustApp {
                 if self.settings_open {
                     self.settings_open = false;
                 } else {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.hide_to_background(&ctx);
                 }
             }
         }
