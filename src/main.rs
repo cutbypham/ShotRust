@@ -1,7 +1,11 @@
+mod updater;
+
 use arboard::{Clipboard, ImageData};
 use eframe::egui;
 use image::RgbaImage;
 use std::borrow::Cow;
+use std::sync::mpsc::Receiver;
+use updater::{UpdateStatus, CURRENT_VERSION, RELEASES_URL};
 use xcap::Monitor;
 
 fn main() -> eframe::Result<()> {
@@ -9,7 +13,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("ShotRust")
+            .with_title(format!("ShotRust v{CURRENT_VERSION}"))
             .with_inner_size([1100.0, 700.0]),
         ..Default::default()
     };
@@ -45,6 +49,8 @@ struct ShotRustApp {
     image: Option<RgbaImage>,
     texture: Option<egui::TextureHandle>,
     status: String,
+    update_status: UpdateStatus,
+    update_rx: Option<Receiver<UpdateStatus>>,
 }
 
 impl ShotRustApp {
@@ -53,6 +59,8 @@ impl ShotRustApp {
             image: None,
             texture: None,
             status: String::new(),
+            update_status: UpdateStatus::Idle,
+            update_rx: None,
         };
 
         match initial {
@@ -112,10 +120,29 @@ impl ShotRustApp {
             Err(e) => self.status = format!("Save failed: {e}"),
         }
     }
+
+    fn trigger_update_check(&mut self) {
+        if matches!(self.update_status, UpdateStatus::Checking) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        self.update_rx = Some(updater::check_in_background());
+    }
+
+    fn poll_update(&mut self) {
+        if let Some(rx) = &self.update_rx {
+            if let Ok(status) = rx.try_recv() {
+                self.update_status = status;
+                self.update_rx = None;
+            }
+        }
+    }
 }
 
 impl eframe::App for ShotRustApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_update();
+
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Recapture").clicked() {
@@ -130,6 +157,42 @@ impl eframe::App for ShotRustApp {
                 if ui.button("Save PNG").clicked() {
                     self.save_png();
                 }
+
+                ui.separator();
+
+                match &self.update_status {
+                    UpdateStatus::Idle => {
+                        if ui.button("Check Updates").clicked() {
+                            self.trigger_update_check();
+                        }
+                    }
+                    UpdateStatus::Checking => {
+                        ui.label("Checking...");
+                        ui.ctx().request_repaint();
+                    }
+                    UpdateStatus::UpToDate => {
+                        ui.label(format!("Up to date (v{CURRENT_VERSION})"));
+                        if ui.button("Recheck").clicked() {
+                            self.trigger_update_check();
+                        }
+                    }
+                    UpdateStatus::Available { version, url } => {
+                        let url = url.clone();
+                        if ui.button(format!("Update available: v{version}")).clicked() {
+                            let _ = open::that(&url);
+                        }
+                    }
+                    UpdateStatus::Error(err) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        if ui.button("Releases").clicked() {
+                            let _ = open::that(RELEASES_URL);
+                        }
+                        if ui.button("Retry").clicked() {
+                            self.trigger_update_check();
+                        }
+                    }
+                }
+
                 ui.separator();
                 ui.label(&self.status);
             });
