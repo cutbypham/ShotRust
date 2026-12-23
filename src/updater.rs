@@ -42,6 +42,11 @@ fn fetch_latest_release() -> UpdateStatus {
     let user_agent = format!("ShotRust/{CURRENT_VERSION}");
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
         .build()
         .new_agent();
 

@@ -787,9 +787,17 @@ impl ShotRustApp {
 
     fn poll_update(&mut self) {
         if let Some(rx) = &self.update_rx {
-            if let Ok(status) = rx.try_recv() {
-                self.update_status = status;
-                self.update_rx = None;
+            match rx.try_recv() {
+                Ok(status) => {
+                    self.update_status = status;
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_status =
+                        UpdateStatus::Error("Update check crashed unexpectedly".to_string());
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
     }
