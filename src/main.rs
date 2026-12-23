@@ -16,9 +16,13 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 use updater::{UpdateStatus, CURRENT_VERSION, RELEASES_URL};
 use xcap::Monitor;
 
@@ -336,6 +340,47 @@ fn render_annotated_crop(
     image::imageops::crop_imm(&full, x0, y0, cw, ch).to_image()
 }
 
+#[derive(Debug, Clone, Copy)]
+enum TrayAction {
+    Capture,
+    Settings,
+    CheckUpdates,
+    Quit,
+}
+
+fn make_tray_icon() -> Option<Icon> {
+    let size = 32_u32;
+    let mut rgba = vec![0_u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            // Rounded purple square background
+            let dx = (x as i32 - 16).abs();
+            let dy = (y as i32 - 16).abs();
+            let inside = dx <= 13 && dy <= 13 && !(dx >= 12 && dy >= 12);
+            if !inside {
+                continue;
+            }
+            // White viewfinder corners + center dot
+            let corner = ((dx >= 6 && dx <= 9) && (dy >= 8 && dy <= 9))
+                || ((dy >= 6 && dy <= 9) && (dx >= 8 && dx <= 9));
+            let center = (dx * dx + dy * dy) <= 10;
+            if corner || center {
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = 255;
+            } else {
+                rgba[idx] = 138;
+                rgba[idx + 1] = 92;
+                rgba[idx + 2] = 246;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    Icon::from_rgba(rgba, size, size).ok()
+}
+
 struct ShotRustApp {
     image: Option<RgbaImage>,
     texture: Option<egui::TextureHandle>,
@@ -363,6 +408,10 @@ struct ShotRustApp {
     active_hotkey_id: Arc<std::sync::atomic::AtomicU32>,
     hotkey_triggered: Arc<AtomicBool>,
     hidden: bool,
+
+    // System tray
+    _tray_icon: Option<TrayIcon>,
+    tray_actions: Arc<Mutex<Vec<TrayAction>>>,
 
     // Updates
     update_status: UpdateStatus,
@@ -393,6 +442,80 @@ impl ShotRustApp {
             });
         }
 
+        // System tray icon & right-click menu
+        let tray_actions = Arc::new(Mutex::new(Vec::<TrayAction>::new()));
+        let mut _tray_icon = None;
+        let menu = Menu::new();
+        let item_capture = MenuItem::new("Capture All Screens", true, None);
+        let item_settings = MenuItem::new("Settings", true, None);
+        let item_updates = MenuItem::new("Check Updates", true, None);
+        let item_quit = MenuItem::new("Quit", true, None);
+        let id_capture: MenuId = item_capture.id().clone();
+        let id_settings: MenuId = item_settings.id().clone();
+        let id_updates: MenuId = item_updates.id().clone();
+        let id_quit: MenuId = item_quit.id().clone();
+
+        let _ = menu.append(&item_capture);
+        let _ = menu.append(&item_settings);
+        let _ = menu.append(&item_updates);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item_quit);
+
+        if let Some(icon) = make_tray_icon() {
+            _tray_icon = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip(format!("ShotRust v{CURRENT_VERSION}"))
+                .with_icon(icon)
+                .build()
+                .ok();
+        }
+
+        {
+            let ctx = cc.egui_ctx.clone();
+            let q = Arc::clone(&tray_actions);
+            thread::spawn(move || {
+                while let Ok(event) = MenuEvent::receiver().recv() {
+                    let action = if event.id == id_capture {
+                        Some(TrayAction::Capture)
+                    } else if event.id == id_settings {
+                        Some(TrayAction::Settings)
+                    } else if event.id == id_updates {
+                        Some(TrayAction::CheckUpdates)
+                    } else if event.id == id_quit {
+                        Some(TrayAction::Quit)
+                    } else {
+                        None
+                    };
+                    if let Some(a) = action {
+                        if let Ok(mut queue) = q.lock() {
+                            queue.push(a);
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+
+        {
+            let ctx = cc.egui_ctx.clone();
+            let q = Arc::clone(&tray_actions);
+            thread::spawn(move || {
+                while let Ok(event) = TrayIconEvent::receiver().recv() {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Ok(mut queue) = q.lock() {
+                            queue.push(TrayAction::Capture);
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+
         let mut app = Self {
             image: None,
             texture: None,
@@ -412,6 +535,8 @@ impl ShotRustApp {
             active_hotkey_id,
             hotkey_triggered,
             hidden: false,
+            _tray_icon,
+            tray_actions,
             update_status: UpdateStatus::Idle,
             update_rx: None,
         };
@@ -570,6 +695,46 @@ impl ShotRustApp {
             }
         }
         Ok(())
+    }
+
+    fn poll_tray_actions(&mut self, ctx: &egui::Context) {
+        let actions: Vec<TrayAction> = match self.tray_actions.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            Err(_) => return,
+        };
+
+        for action in actions {
+            match action {
+                TrayAction::Capture => match capture_all_monitors() {
+                    Ok(cap) => {
+                        self.hidden = false;
+                        self.set_capture(ctx, cap);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    Err(err) => self.status = err,
+                },
+                TrayAction::Settings => {
+                    self.hidden = false;
+                    self.settings_open = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::CheckUpdates => {
+                    self.hidden = false;
+                    self.settings_open = true;
+                    self.trigger_update_check();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
     }
 
     fn poll_hotkey(&mut self, ctx: &egui::Context) {
@@ -823,6 +988,7 @@ impl ShotRustApp {
 impl eframe::App for ShotRustApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_tray_actions(&ctx);
         self.poll_hotkey(&ctx);
         self.poll_update();
         if self.hidden {
