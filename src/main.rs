@@ -1131,7 +1131,7 @@ impl ShotRustApp {
         let mut area = egui::Area::new(egui::Id::unique("floating_toolbar"));
         if !is_full {
             if let Some(sel_s) = selection_screen {
-                const EST_W: f32 = 300.0;
+                const EST_W: f32 = 332.0;
                 const EST_H: f32 = 34.0;
                 let mut x = sel_s.center().x - EST_W * 0.5;
                 x = x.clamp(canvas_rect.min.x + 8.0, (canvas_rect.max.x - EST_W - 8.0).max(canvas_rect.min.x + 8.0));
@@ -1289,6 +1289,57 @@ impl ShotRustApp {
                                 );
                                 if resp.on_hover_text("Rectangle (D) · Hold Shift for square").clicked() {
                                     self.tool = Tool::Rect;
+                                }
+                            }
+
+                            // Pin (thumbtack) icon button
+                            {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 22.0),
+                                    egui::Sense::click(),
+                                );
+                                let bg = if resp.hovered() {
+                                    egui::Color32::from_gray(52)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(rect, 5.0, bg);
+                                let c = rect.center();
+                                let fg = egui::Color32::from_gray(220);
+                                // Pin head (top horizontal bar)
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(
+                                        c + egui::vec2(0.0, -5.0),
+                                        egui::vec2(9.0, 2.2),
+                                    ),
+                                    1.0,
+                                    fg,
+                                );
+                                // Pin collar (body)
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(
+                                        c + egui::vec2(0.0, -1.5),
+                                        egui::vec2(5.2, 5.0),
+                                    ),
+                                    0.8,
+                                    fg,
+                                );
+                                // Pin base brim
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(
+                                        c + egui::vec2(0.0, 1.5),
+                                        egui::vec2(10.5, 2.0),
+                                    ),
+                                    1.0,
+                                    fg,
+                                );
+                                // Needle
+                                ui.painter().line_segment(
+                                    [c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 6.8)],
+                                    egui::Stroke::new(1.6, fg),
+                                );
+                                if resp.on_hover_text("Pin (F)").clicked() {
+                                    self.pin_selection(ctx);
                                 }
                             }
 
