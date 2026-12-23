@@ -918,24 +918,27 @@ impl ShotRustApp {
 
     fn show_floating_toolbar(&mut self, ctx: &egui::Context) {
         egui::Area::new(egui::Id::unique("floating_toolbar"))
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0))
             .show(ctx, |ui| {
                 ui.style_mut().visuals = egui::Visuals::dark();
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                 egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(24, 24, 28, 235))
+                    .fill(egui::Color32::from_rgba_unmultiplied(24, 24, 28, 225))
                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(70)))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .corner_radius(999.0)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(self.tool == Tool::Select, "Select (V)")
+                                .selectable_label(self.tool == Tool::Select, "V")
+                                .on_hover_text("Select (V)")
                                 .clicked()
                             {
                                 self.tool = Tool::Select;
                             }
                             if ui
-                                .selectable_label(self.tool == Tool::Pen, "Pen (A)")
+                                .selectable_label(self.tool == Tool::Pen, "A")
+                                .on_hover_text("Pen (A)")
                                 .clicked()
                             {
                                 self.tool = Tool::Pen;
@@ -943,22 +946,21 @@ impl ShotRustApp {
 
                             ui.separator();
 
-                            // Color swatches
                             for &sw in COLOR_SWATCHES {
                                 let c = egui::Color32::from_rgba_unmultiplied(
                                     sw[0], sw[1], sw[2], sw[3],
                                 );
                                 let selected = self.cfg.pen_color == sw;
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(18.0, 18.0),
+                                    egui::vec2(14.0, 14.0),
                                     egui::Sense::click(),
                                 );
-                                ui.painter().rect_filled(rect, 4.0, c);
+                                ui.painter().rect_filled(rect, 3.0, c);
                                 if selected {
                                     ui.painter().rect_stroke(
                                         rect.expand(1.5),
-                                        5.0,
-                                        egui::Stroke::new(2.0, egui::Color32::WHITE),
+                                        4.0,
+                                        egui::Stroke::new(1.5, egui::Color32::WHITE),
                                         egui::StrokeKind::Outside,
                                     );
                                 }
@@ -969,7 +971,6 @@ impl ShotRustApp {
                                 }
                             }
 
-                            // Full color picker
                             let mut color = egui::Color32::from_rgba_unmultiplied(
                                 self.cfg.pen_color[0],
                                 self.cfg.pen_color[1],
@@ -982,9 +983,9 @@ impl ShotRustApp {
                                 let _ = config::save(&self.cfg);
                             }
 
-                            // Pen width
                             if ui
-                                .add(
+                                .add_sized(
+                                    [56.0, 16.0],
                                     egui::Slider::new(&mut self.cfg.pen_width, 1.0..=24.0)
                                         .show_value(false)
                                         .step_by(0.5),
@@ -993,40 +994,7 @@ impl ShotRustApp {
                             {
                                 let _ = config::save(&self.cfg);
                             }
-
-                            ui.separator();
-
-                            if ui.button("Undo").clicked() {
-                                self.strokes.pop();
-                            }
-                            if ui.button("All (Ctrl+A)").clicked() {
-                                self.select_all();
-                            }
-                            if ui.button("Copy+Save (Ctrl+C)").clicked() {
-                                self.copy_and_save(ctx);
-                            }
-                            if ui.button("Recapture").clicked() {
-                                match capture_all_monitors() {
-                                    Ok(cap) => self.set_capture(ctx, cap),
-                                    Err(err) => self.status = err,
-                                }
-                            }
-                            if ui.button("Settings").clicked() {
-                                self.settings_open = !self.settings_open;
-                            }
-                            if ui.button("Hide (Esc)").clicked() {
-                                self.hide_to_background(ctx);
-                            }
-                            if ui.button("Quit").clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
                         });
-                        if !self.status.is_empty() {
-                            ui.small(
-                                egui::RichText::new(&self.status)
-                                    .color(egui::Color32::from_gray(200)),
-                            );
-                        }
                     });
             });
     }
