@@ -487,7 +487,7 @@ impl ShotRustApp {
 
         let _ = menu.append(&item_capture);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&MenuItem::new("V · Select   A · Pen   R · Rect", false, None));
+        let _ = menu.append(&MenuItem::new("A · Select   S · Pen   D · Rect", false, None));
         let _ = menu.append(&MenuItem::new("Shift+Drag · Square   Scroll · Thickness", false, None));
         let _ = menu.append(&MenuItem::new("Ctrl+A · All   Ctrl+C · Copy+Save", false, None));
         let _ = menu.append(&MenuItem::new("Ctrl+Z · Undo   Esc · Hide", false, None));
@@ -1056,7 +1056,7 @@ impl ShotRustApp {
                                     fg,
                                     egui::Stroke::NONE,
                                 ));
-                                if resp.on_hover_text("Select (V)").clicked() {
+                                if resp.on_hover_text("Select (A)").clicked() {
                                     self.tool = Tool::Select;
                                 }
                             }
@@ -1117,7 +1117,7 @@ impl ShotRustApp {
                                     egui::Stroke::new(1.2, cut),
                                 );
                                 let _ = stroke;
-                                if resp.on_hover_text("Pen (A)").clicked() {
+                                if resp.on_hover_text("Pen (S)").clicked() {
                                     self.tool = Tool::Pen;
                                 }
                             }
@@ -1151,7 +1151,7 @@ impl ShotRustApp {
                                     egui::Stroke::new(1.8, fg),
                                     egui::StrokeKind::Inside,
                                 );
-                                if resp.on_hover_text("Rectangle (R) · Hold Shift for square").clicked() {
+                                if resp.on_hover_text("Rectangle (D) · Hold Shift for square").clicked() {
                                     self.tool = Tool::Rect;
                                 }
                             }
@@ -1260,7 +1260,7 @@ impl eframe::App for ShotRustApp {
 
         // Keyboard shortcuts (ignore when typing inside Settings)
         if !ctx.egui_wants_keyboard_input() {
-            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_r, key_v, key_esc, scroll_y) = ctx.input(|i| {
+            let (ctrl_a, ctrl_c, ctrl_z, key_a, key_s, key_d, key_esc, scroll_y) = ctx.input(|i| {
                 let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let cmd = i.modifiers.ctrl || i.modifiers.command;
                 (
@@ -1268,8 +1268,8 @@ impl eframe::App for ShotRustApp {
                     copy_event || (cmd && i.key_pressed(egui::Key::C)),
                     cmd && i.key_pressed(egui::Key::Z),
                     !cmd && i.key_pressed(egui::Key::A),
-                    !cmd && i.key_pressed(egui::Key::R),
-                    i.key_pressed(egui::Key::V),
+                    !cmd && i.key_pressed(egui::Key::S),
+                    !cmd && i.key_pressed(egui::Key::D),
                     i.key_pressed(egui::Key::Escape),
                     i.smooth_scroll_delta.y,
                 )
@@ -1294,13 +1294,13 @@ impl eframe::App for ShotRustApp {
                 self.annotations.pop();
             }
             if key_a {
+                self.tool = Tool::Select;
+            }
+            if key_s {
                 self.tool = Tool::Pen;
             }
-            if key_r {
+            if key_d {
                 self.tool = Tool::Rect;
-            }
-            if key_v {
-                self.tool = Tool::Select;
             }
             if key_esc {
                 if self.settings_open {
