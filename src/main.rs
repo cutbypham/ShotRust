@@ -1271,12 +1271,18 @@ impl eframe::App for ShotRustApp {
                     !cmd && i.key_pressed(egui::Key::S),
                     !cmd && i.key_pressed(egui::Key::D),
                     i.key_pressed(egui::Key::Escape),
-                    i.smooth_scroll_delta.y,
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                            _ => None,
+                        })
+                        .sum::<f32>(),
                 )
             });
 
             if scroll_y.abs() > 0.1 {
-                let delta = if scroll_y > 0.0 { 1.0 } else { -1.0 };
+                let delta = if scroll_y > 0.0 { 0.5 } else { -0.5 };
                 let next = (self.cfg.pen_width + delta).clamp(1.0, 24.0);
                 if (next - self.cfg.pen_width).abs() > 0.01 {
                     self.cfg.pen_width = next;
