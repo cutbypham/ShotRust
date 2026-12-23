@@ -1,11 +1,11 @@
 [package]
 name = "shotrust"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 
 [dependencies]
 arboard = "3.7.0"
-eframe = "0.38.1"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts"] }
 global-hotkey = "0.11.0"
 image = "0.25.10"
 open = "5.4.5"

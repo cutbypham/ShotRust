@@ -445,6 +445,7 @@ struct ShotRustApp {
     active_hotkey_id: Arc<std::sync::atomic::AtomicU32>,
     hotkey_triggered: Arc<AtomicBool>,
     hidden: bool,
+    hidden_cmd_sent: bool,
 
     // Capture metadata & pins
     capture_origin: egui::Pos2,
@@ -586,6 +587,7 @@ impl ShotRustApp {
             active_hotkey_id,
             hotkey_triggered,
             hidden: true,
+            hidden_cmd_sent: false,
             capture_origin: egui::pos2(120.0, 120.0),
             capture_scale: 1.0,
             pins: Vec::new(),
@@ -834,6 +836,7 @@ impl ShotRustApp {
 
     fn hide_to_background(&mut self, ctx: &egui::Context) {
         self.hidden = true;
+        self.hidden_cmd_sent = false;
         self.settings_open = false;
         self.drag_start = None;
         self.active_annotation = None;
@@ -887,6 +890,7 @@ impl ShotRustApp {
                 TrayAction::Capture => match capture_all_monitors() {
                     Ok(cap) => {
                         self.hidden = false;
+                        self.hidden_cmd_sent = false;
                         self.settings_open = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
@@ -915,6 +919,7 @@ impl ShotRustApp {
 
     fn open_settings_window(&mut self, ctx: &egui::Context) {
         self.hidden = false;
+        self.hidden_cmd_sent = false;
         self.settings_open = true;
         if self.texture.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
@@ -935,6 +940,7 @@ impl ShotRustApp {
             match capture_all_monitors() {
                 Ok(cap) => {
                     self.hidden = false;
+                    self.hidden_cmd_sent = false;
                     self.settings_open = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
@@ -1409,7 +1415,10 @@ impl eframe::App for ShotRustApp {
             self.show_pins(&ctx);
         }
         if self.hidden {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if !self.hidden_cmd_sent {
+                self.hidden_cmd_sent = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
