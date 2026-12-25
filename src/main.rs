@@ -473,7 +473,9 @@ struct ShotRustApp {
     save_dir_input: String,
 
     capture_origin: egui::Pos2,
+    capture_logical_size: egui::Vec2,
     capture_scale: f32,
+    bounds_applied: bool,
     pins: Vec<PinnedShot>,
     next_pin_id: u64,
     main_hidden_for_pins: bool,
@@ -505,7 +507,9 @@ impl ShotRustApp {
             hotkey_error: None,
             save_dir_input,
             capture_origin: egui::pos2(120.0, 120.0),
+            capture_logical_size: egui::vec2(1920.0, 1080.0),
             capture_scale: 1.0,
+            bounds_applied: false,
             pins: Vec::new(),
             next_pin_id: 1,
             main_hidden_for_pins: false,
@@ -527,6 +531,8 @@ impl ShotRustApp {
                 let scale = cap.primary_scale.max(0.5);
                 app.capture_origin =
                     egui::pos2(cap.origin_x as f32 / scale, cap.origin_y as f32 / scale);
+                app.capture_logical_size =
+                    egui::vec2(size[0] as f32 / scale, size[1] as f32 / scale);
                 app.capture_scale = scale;
                 app.image = Some(img);
             }
@@ -1173,6 +1179,12 @@ impl eframe::App for ShotRustApp {
                 }
             });
             return;
+        }
+
+        if !self.bounds_applied {
+            self.bounds_applied = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(self.capture_origin));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.capture_logical_size));
         }
 
         if !self.pins.is_empty() {
