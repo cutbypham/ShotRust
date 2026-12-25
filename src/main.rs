@@ -103,9 +103,9 @@ pub(crate) fn make_tray_icon() -> Option<Icon> {
                 rgba[idx + 2] = 255;
                 rgba[idx + 3] = 255;
             } else {
-                rgba[idx] = 138;
-                rgba[idx + 1] = 92;
-                rgba[idx + 2] = 246;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 120;
+                rgba[idx + 2] = 212;
                 rgba[idx + 3] = 255;
             }
         }
@@ -697,7 +697,7 @@ impl ShotRustApp {
                             0.0,
                             egui::Stroke::new(
                                 1.0,
-                                egui::Color32::from_rgba_unmultiplied(138, 92, 246, 180),
+                                egui::Color32::from_rgba_unmultiplied(0, 120, 212, 180),
                             ),
                             egui::StrokeKind::Inside,
                         );
@@ -942,7 +942,7 @@ impl ShotRustApp {
                                 egui::Sense::click(),
                             );
                             let bg = if active {
-                                egui::Color32::from_rgb(138, 92, 246)
+                                egui::Color32::from_rgb(0, 120, 212)
                             } else if resp.hovered() {
                                 egui::Color32::from_gray(52)
                             } else {
@@ -979,7 +979,7 @@ impl ShotRustApp {
                                 egui::Sense::click(),
                             );
                             let bg = if active {
-                                egui::Color32::from_rgb(138, 92, 246)
+                                egui::Color32::from_rgb(0, 120, 212)
                             } else if resp.hovered() {
                                 egui::Color32::from_gray(52)
                             } else {
@@ -1008,7 +1008,7 @@ impl ShotRustApp {
                             ui.painter()
                                 .add(egui::Shape::convex_polygon(tip, fg, egui::Stroke::NONE));
                             let cut = if active {
-                                egui::Color32::from_rgb(138, 92, 246)
+                                egui::Color32::from_rgb(0, 120, 212)
                             } else {
                                 egui::Color32::from_rgba_unmultiplied(24, 24, 28, 225)
                             };
@@ -1029,7 +1029,7 @@ impl ShotRustApp {
                                 egui::Sense::click(),
                             );
                             let bg = if active {
-                                egui::Color32::from_rgb(138, 92, 246)
+                                egui::Color32::from_rgb(0, 120, 212)
                             } else if resp.hovered() {
                                 egui::Color32::from_gray(52)
                             } else {
@@ -1422,7 +1422,7 @@ impl eframe::App for ShotRustApp {
                     painter.rect_stroke(
                         s,
                         0.0,
-                        egui::Stroke::new(2.0, egui::Color32::from_rgb(138, 92, 246)),
+                        egui::Stroke::new(2.0, egui::Color32::from_rgb(0, 120, 212)),
                         egui::StrokeKind::Outside,
                     );
 
