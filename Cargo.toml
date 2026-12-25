@@ -1,11 +1,11 @@
 [package]
 name = "shotrust"
-version = "0.3.4"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
 arboard = "3.7.0"
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "system_fonts"] }
 global-hotkey = "0.11.0"
 image = "0.25.10"
 open = "5.4.5"
@@ -15,6 +15,9 @@ serde_json = "1.0.157"
 tray-icon = "0.29.0"
 ureq = { version = "3.6.0", default-features = false, features = ["json", "native-tls"] }
 xcap = "0.11.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1.12"
