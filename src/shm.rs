@@ -7,8 +7,8 @@ mod imp {
     use std::ptr;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
-        FILE_MAP_WRITE, PAGE_READWRITE,
+        CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+        FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE,
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
@@ -139,29 +139,49 @@ mod imp {
 
         let result = unsafe {
             let src = view.Value as *const u8;
-            let header = ptr::read_unaligned(src as *const ShmHeader);
-            if header.magic != MAGIC {
-                Err("Invalid shared memory magic".to_string())
+            let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            let queried = VirtualQuery(
+                view.Value as *const _,
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            );
+            if queried == 0 || mbi.RegionSize < HEADER_SIZE {
+                Err("Shared memory region is too small for header".to_string())
             } else {
-                let expected_len = (header.width as usize)
-                    .checked_mul(header.height as usize)
-                    .and_then(|n| n.checked_mul(4))
-                    .ok_or_else(|| "Image dimensions overflow".to_string());
-                match expected_len {
-                    Ok(len) => {
-                        let mut buf = vec![0_u8; len];
-                        ptr::copy_nonoverlapping(src.add(HEADER_SIZE), buf.as_mut_ptr(), len);
-                        RgbaImage::from_raw(header.width, header.height, buf)
-                            .map(|image| CaptureResult {
-                                image,
-                                screen_count: header.screen_count as usize,
-                                origin_x: header.origin_x,
-                                origin_y: header.origin_y,
-                                primary_scale: header.primary_scale,
-                            })
-                            .ok_or_else(|| "Invalid RGBA buffer size".to_string())
+                let header = ptr::read_unaligned(src as *const ShmHeader);
+                if header.magic != MAGIC {
+                    Err("Invalid shared memory magic".to_string())
+                } else {
+                    let expected_len = (header.width as usize)
+                        .checked_mul(header.height as usize)
+                        .and_then(|n| n.checked_mul(4))
+                        .ok_or_else(|| "Image dimensions overflow".to_string());
+                    match expected_len {
+                        Ok(len) => {
+                            let required = HEADER_SIZE.checked_add(len);
+                            if required.map_or(true, |req| req > mbi.RegionSize) {
+                                Err("Shared memory region is smaller than header dimensions"
+                                    .to_string())
+                            } else {
+                                let mut buf = vec![0_u8; len];
+                                ptr::copy_nonoverlapping(
+                                    src.add(HEADER_SIZE),
+                                    buf.as_mut_ptr(),
+                                    len,
+                                );
+                                RgbaImage::from_raw(header.width, header.height, buf)
+                                    .map(|image| CaptureResult {
+                                        image,
+                                        screen_count: header.screen_count as usize,
+                                        origin_x: header.origin_x,
+                                        origin_y: header.origin_y,
+                                        primary_scale: header.primary_scale,
+                                    })
+                                    .ok_or_else(|| "Invalid RGBA buffer size".to_string())
+                            }
+                        }
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
                 }
             }
         };

@@ -224,29 +224,42 @@ pub(crate) fn capture_all_monitors() -> Result<CaptureResult, String> {
     }
 
     let count = captures.len();
+    if count == 0 {
+        return Err("No monitors captured".to_string());
+    }
     if count == 1 {
-        let (x, y, img) = captures.pop().unwrap();
-        return Ok(CaptureResult {
-            image: img,
-            screen_count: 1,
-            origin_x: x,
-            origin_y: y,
-            primary_scale,
-        });
+        if let Some((x, y, img)) = captures.pop() {
+            return Ok(CaptureResult {
+                image: img,
+                screen_count: 1,
+                origin_x: x,
+                origin_y: y,
+                primary_scale,
+            });
+        }
+        return Err("No monitors captured".to_string());
     }
 
-    let min_x = captures.iter().map(|(x, _, _)| *x).min().unwrap();
-    let min_y = captures.iter().map(|(_, y, _)| *y).min().unwrap();
+    let min_x = captures
+        .iter()
+        .map(|(x, _, _)| *x)
+        .min()
+        .ok_or_else(|| "No monitors captured".to_string())?;
+    let min_y = captures
+        .iter()
+        .map(|(_, y, _)| *y)
+        .min()
+        .ok_or_else(|| "No monitors captured".to_string())?;
     let max_x = captures
         .iter()
         .map(|(x, _, img)| *x + img.width() as i32)
         .max()
-        .unwrap();
+        .ok_or_else(|| "No monitors captured".to_string())?;
     let max_y = captures
         .iter()
         .map(|(_, y, img)| *y + img.height() as i32)
         .max()
-        .unwrap();
+        .ok_or_else(|| "No monitors captured".to_string())?;
 
     let total_w = (max_x - min_x).max(1) as u32;
     let total_h = (max_y - min_y).max(1) as u32;
